@@ -7,14 +7,34 @@
 
 const crypto = require('crypto');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://nrhygqygcfjyniogjegq.supabase.co';
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || '';
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim();
+const SUPABASE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 
 // Chave secreta de assinatura HMAC dos tokens de sessão (lida do cofre Environment Variables da Vercel)
 const JWT_SECRET = process.env.TEXFY_JWT_SECRET || process.env.WEBHOOK_SECRET || crypto.createHash('sha256').update('texfy_erp_master_hmac_secret_2026_' + SUPABASE_KEY).digest('hex');
 
-// Senha Master do Dono do SaaS para o painel /gerar-acesso (lida exclusivamente de ADMIN_MASTER_PASSWORD na Vercel ou fallback diretor)
-const ADMIN_MASTER_PASSWORD = process.env.ADMIN_MASTER_PASSWORD || 'Gui2026@';
+// Senha Master do Dono do SaaS para o painel /gerar-acesso (lida exclusivamente de ADMIN_MASTER_PASSWORD)
+const ADMIN_MASTER_PASSWORD = (process.env.ADMIN_MASTER_PASSWORD || '').trim();
+
+function safeEqual(a, b) {
+  const sA = String(a || '');
+  const sB = String(b || '');
+  const bufA = Buffer.from(sA, 'utf8');
+  const bufB = Buffer.from(sB, 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function validarAdminMaster(masterPass) {
+  if (!ADMIN_MASTER_PASSWORD) {
+    return { ok: false, status: 500, erro: 'ADMIN_MASTER_PASSWORD não configurada no servidor.' };
+  }
+  const pass = String(masterPass || '').trim();
+  if (!pass || !safeEqual(pass, ADMIN_MASTER_PASSWORD)) {
+    return { ok: false, status: 401, erro: 'Senha Master do Administrador incorreta. Acesso negado.' };
+  }
+  return { ok: true };
+}
 
 // Proteção contra Força Bruta em memória por instância
 const loginAttempts = new Map();
@@ -191,6 +211,10 @@ module.exports = async function handler(req, res) {
     return res.status(405).json({ sucesso: false, erro: 'Método não permitido.' });
   }
 
+  if (!SUPABASE_URL || !SUPABASE_KEY) {
+    return res.status(500).json({ sucesso: false, erro: 'Configuração do Supabase (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY) ausente no servidor.' });
+  }
+
   try {
     let body = req.body || {};
     if (typeof body === 'string') {
@@ -271,44 +295,13 @@ module.exports = async function handler(req, res) {
               sessionToken,
               precisaTrocarSenha: precisaTrocar
             });
-          } else if (auth.precisaTrocarSenha === true && isTempMasterPass) {
-            // LIBERAÇÃO DE EMERGÊNCIA / RECUPERAÇÃO DE SENHA COM SENHA TEMPORÁRIA
-            const userObj = {
-              id: tenantId,
-              tenant_id: tenantId,
-              email: cleanEmail,
-              primeiroAcessoDono: true,
-              precisaTrocarSenha: true,
-              user_metadata: {
-                company_name: emp.nomeFantasia || emp.razaoSocial || 'Minha Confecção',
-                full_name: auth.nomeResponsavel || 'Administrador',
-                phone: auth.whatsapp || emp.telefone || '',
-                perfil: 'dono',
-                role: 'Dono / Diretor',
-                tenant_id: tenantId
-              }
-            };
-            const sessionToken = signSessionToken({
-              tenant_id: tenantId,
-              email: cleanEmail,
-              perfil: 'dono',
-              precisaTrocarSenha: true
-            });
-            return res.status(200).json({
-              sucesso: true,
-              user: userObj,
-              empresa: sanitizeEmpresaForClient(emp),
-              sessionToken,
-              precisaTrocarSenha: true,
-              primeiroAcessoDono: true
-            });
           } else if (isTempMasterPass && auth.precisaTrocarSenha !== true) {
             return res.status(401).json({
               sucesso: false,
-              erro: 'Sua conta já possui uma senha pessoal definitiva cadastrada. Digite sua senha pessoal ou clique em "Esqueceu a senha?" para redefinir.'
+              erro: 'Sua conta já possui uma senha pessoal definitiva cadastrada. Digite sua senha pessoal ou solicite a redefinição ao suporte.'
             });
           } else {
-            return res.status(401).json({ sucesso: false, erro: 'E-mail ou senha incorretos. Se esqueceu sua senha, clique em "Esqueceu a senha?".' });
+            return res.status(401).json({ sucesso: false, erro: 'E-mail ou senha incorretos.' });
           }
         } else if (auth.precisaTrocarSenha === true && isTempMasterPass) {
           const userObj = {
@@ -485,61 +478,12 @@ module.exports = async function handler(req, res) {
     }
 
     // ========================================================================
-    // 1.9 RECUPERAÇÃO DE SENHA / ESQUECI MINHA SENHA
+    // 1.9 RECUPERAÇÃO DE SENHA / ESQUECI MINHA SENHA (BLOQUEADO SEM PROVA DE POSSE)
     // ========================================================================
     if (action === 'forgot_password' || action === 'recover_password') {
-      let cleanEmail = (body.email || '').toLowerCase().trim();
-      cleanEmail = cleanEmail
-        .replace(/@(gmail|hotmail|outlook|yahoo)\.co[rn]$/i, '@$1.com')
-        .replace(/@(gmail|hotmail|outlook|yahoo)\.com\.b[rn]$/i, '@$1.com.br');
-
-      if (!cleanEmail) {
-        return res.status(400).json({ sucesso: false, erro: 'Informe o e-mail cadastrado na compra.' });
-      }
-
-      const { tenantRow, tenantId } = await findTenantRowByEmail(cleanEmail);
-
-      if (!tenantRow) {
-        // Verifica se há assinatura registrada em erp_subscriptions ou tokens
-        const { data: subRows } = await sbFetch(`erp_subscriptions?email=eq.${encodeURIComponent(cleanEmail)}&select=*`);
-        const sub = Array.isArray(subRows) && subRows.length > 0 ? subRows[0] : null;
-
-        if (!sub) {
-          return res.status(404).json({
-            sucesso: false,
-            erro: 'Nenhuma assinatura ou confecção foi encontrada com este e-mail. Verifique se digitou o mesmo e-mail utilizado na adesão.'
-          });
-        }
-      }
-
-      // Ativa flag precisaTrocarSenha: true para liberação imediata com a senha temporária oficial
-      if (tenantRow) {
-        const emp = tenantRow.empresa || {};
-        emp.auth = emp.auth || {};
-        emp.auth.precisaTrocarSenha = true;
-        emp.auth.recuperacaoSolicitadaEm = new Date().toISOString();
-
-        const db = tenantRow.db || {};
-        if (db.empresa) {
-          db.empresa.auth = emp.auth;
-          db.empresa.precisaTrocarSenha = true;
-        }
-
-        await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tenantId)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            empresa: emp,
-            db: db,
-            ultima_atualizacao_ms: Date.now(),
-            updated_at: new Date().toISOString()
-          })
-        });
-      }
-
-      return res.status(200).json({
-        sucesso: true,
-        mensagem: 'Acesso de emergência ativado! Sua senha temporária é Texfy@2026. Digite-a no campo de senha para entrar e criar sua nova senha pessoal imediatamente.',
-        senhaTemporaria: 'Texfy@2026',
+      return res.status(403).json({
+        sucesso: false,
+        erro: 'Por segurança, a redefinição automática sem verificação foi desativada. Solicite uma senha provisória exclusiva ao administrador/suporte oficial.',
         whatsappSuporte: '5544999856245'
       });
     }
@@ -826,14 +770,35 @@ module.exports = async function handler(req, res) {
         auth: empExistente.auth || empCliente.auth || null
       };
 
-      // BLINDAGEM DE FUSÃO NO SERVIDOR: Mescla coleções por ID/Número para que nenhuma aba ou dispositivo desatualizado apague pedidos, clientes, OS ou notas fiscais!
-      function fundirColecaoServidor(listaNuvem, listaCliente, chaveFallback = 'numero') {
-        if (!Array.isArray(listaNuvem) || listaNuvem.length === 0) return Array.isArray(listaCliente) ? listaCliente : [];
-        if (!Array.isArray(listaCliente)) return listaNuvem;
-        const excluidosSet = new Set([
-          ...(Array.isArray(dbExistente.registrosExcluidosIds) ? dbExistente.registrosExcluidosIds : []),
-          ...(Array.isArray(dbCliente.registrosExcluidosIds) ? dbCliente.registrosExcluidosIds : [])
-        ].map(x => String(x)));
+      // BLINDAGEM DE FUSÃO NO SERVIDOR: Mescla coleções por ID/Número para que nenhuma aba ou dispositivo desatualizado apague registros ou configurações!
+      const excluidosGlobaisSet = new Set([
+        ...(Array.isArray(dbExistente.registrosExcluidosIds) ? dbExistente.registrosExcluidosIds : []),
+        ...(Array.isArray(dbCliente.registrosExcluidosIds) ? dbCliente.registrosExcluidosIds : [])
+      ].map(x => String(x)));
+      const produtosExcluidosUnidos = Array.from(new Set([
+        ...(Array.isArray(dbExistente.produtosExcluidosIds) ? dbExistente.produtosExcluidosIds : []),
+        ...(Array.isArray(dbCliente.produtosExcluidosIds) ? dbCliente.produtosExcluidosIds : [])
+      ].map(x => String(x))));
+      const produtosExcluidosSet = new Set(produtosExcluidosUnidos);
+
+      function fundirColecaoServidor(listaNuvem, listaCliente, chaveFallback = 'numero', extraExcluidosSet = null) {
+        const ehExcluido = (it) => {
+          if (!it || typeof it !== 'object') return false;
+          const idStr = it.id != null ? String(it.id) : null;
+          if (idStr && (excluidosGlobaisSet.has(idStr) || (extraExcluidosSet && extraExcluidosSet.has(idStr)))) return true;
+          if (it.numero != null && excluidosGlobaisSet.has(`num:${it.numero}`)) return true;
+          const fbVal = (chaveFallback && it[chaveFallback] != null) ? `${chaveFallback}:${it[chaveFallback]}` : null;
+          if (fbVal && excluidosGlobaisSet.has(fbVal)) return true;
+          return false;
+        };
+
+        if (!Array.isArray(listaNuvem) || listaNuvem.length === 0) {
+          return Array.isArray(listaCliente) ? listaCliente.filter(it => !ehExcluido(it)) : [];
+        }
+        if (!Array.isArray(listaCliente)) {
+          return listaNuvem.filter(it => !ehExcluido(it));
+        }
+
         const obterChave = (it) => {
           if (!it || typeof it !== 'object') return null;
           if (it.id) return String(it.id);
@@ -842,21 +807,24 @@ module.exports = async function handler(req, res) {
           if (it.codigo) return `cod:${it.codigo}`;
           return null;
         };
+
+        const resultado = [];
         const mapaCliente = new Map();
         listaCliente.forEach(item => {
+          if (ehExcluido(item)) return;
           const k = obterChave(item);
-          if (k && !excluidosSet.has(k) && (!item.id || !excluidosSet.has(String(item.id)))) {
-            mapaCliente.set(k, item);
-          }
+          if (k && excluidosGlobaisSet.has(k)) return;
+          resultado.push(item);
+          if (k) mapaCliente.set(k, item);
         });
-        const resultado = [...listaCliente];
-        const numerosCliente = new Set(listaCliente.map(x => x && x.numero != null ? String(x.numero) : null).filter(Boolean));
-        const nfeioIdsCliente = new Set(listaCliente.map(x => x && x.nfeioId ? String(x.nfeioId) : null).filter(Boolean));
+
+        const numerosCliente = new Set(resultado.map(x => x && x.numero != null ? String(x.numero) : null).filter(Boolean));
+        const nfeioIdsCliente = new Set(resultado.map(x => x && x.nfeioId ? String(x.nfeioId) : null).filter(Boolean));
+
         listaNuvem.forEach(itemNuvem => {
           const k = obterChave(itemNuvem);
           if (!k) return;
-          if (excluidosSet.has(k) || (itemNuvem.id && excluidosSet.has(String(itemNuvem.id)))) return;
-          if (itemNuvem.numero != null && excluidosSet.has(`num:${itemNuvem.numero}`)) return;
+          if (ehExcluido(itemNuvem) || excluidosGlobaisSet.has(k)) return;
           // Se não veio no snapshot do cliente e não foi explicitamente excluído, preserva o registro da nuvem!
           const jaTemPorNumero = itemNuvem.numero != null && numerosCliente.has(String(itemNuvem.numero));
           const jaTemPorNfeioId = itemNuvem.nfeioId && nfeioIdsCliente.has(String(itemNuvem.nfeioId));
@@ -866,7 +834,8 @@ module.exports = async function handler(req, res) {
             const itemCli = mapaCliente.get(k);
             const tsNuvem = Number(itemNuvem.ultimaModificacaoMs || itemNuvem.updatedAtMs || 0);
             const tsCli = Number(itemCli.ultimaModificacaoMs || itemCli.updatedAtMs || 0);
-            if (tsNuvem > tsCli && tsCli > 0) {
+            // Se tsNuvem > tsCli (inclusive quando tsCli for 0/ausente e tsNuvem > 0), a nuvem vence!
+            if (tsNuvem > tsCli) {
               const idx = resultado.findIndex(r => obterChave(r) === k);
               if (idx >= 0) resultado[idx] = { ...itemCli, ...itemNuvem };
             }
@@ -875,22 +844,52 @@ module.exports = async function handler(req, res) {
         return resultado;
       }
 
-      const dbFinal = { ...dbExistente, ...dbCliente };
-      dbFinal.registrosExcluidosIds = Array.from(new Set([
-        ...(Array.isArray(dbExistente.registrosExcluidosIds) ? dbExistente.registrosExcluidosIds : []),
-        ...(Array.isArray(dbCliente.registrosExcluidosIds) ? dbCliente.registrosExcluidosIds : [])
-      ])).slice(-1000);
+      function deepMergePreservandoNuvem(objNuvem, objCliente) {
+        const base = (objNuvem && typeof objNuvem === 'object' && !Array.isArray(objNuvem)) ? { ...objNuvem } : {};
+        if (!objCliente || typeof objCliente !== 'object' || Array.isArray(objCliente)) return base;
+        Object.keys(objCliente).forEach(k => {
+          const valCli = objCliente[k];
+          if (valCli === undefined) return;
+          const valNuv = base[k];
+          if (valCli && typeof valCli === 'object' && !Array.isArray(valCli) &&
+              valNuv && typeof valNuv === 'object' && !Array.isArray(valNuv)) {
+            base[k] = deepMergePreservandoNuvem(valNuv, valCli);
+          } else {
+            base[k] = valCli;
+          }
+        });
+        return base;
+      }
 
-      ['pedidos', 'clientes', 'ordensServico', 'notasFiscais', 'lancamentosFinanceiros', 'despesasFixas', 'compras', 'costureiras', 'prestadores', 'historicoEstoque'].forEach(col => {
+      const dbFinal = { ...dbExistente, ...dbCliente };
+      dbFinal.registrosExcluidosIds = Array.from(excluidosGlobaisSet).slice(-1000);
+      dbFinal.produtosExcluidosIds = produtosExcluidosUnidos.slice(-1000);
+
+      const colecoesParaMesclar = [
+        'pedidos', 'clientes', 'ordensServico', 'notasFiscais', 'lancamentosFinanceiros',
+        'despesasFixas', 'compras', 'costureiras', 'prestadores', 'historicoEstoque',
+        'estoque', 'produtosBase', 'quarentena', 'nestingFila', 'transportadoras',
+        'centrosCusto', 'equipamentosDepreciacao', 'remessasFaccao', 'auditLogs'
+      ];
+      colecoesParaMesclar.forEach(col => {
         if (Array.isArray(dbExistente[col]) || Array.isArray(dbCliente[col])) {
-          dbFinal[col] = fundirColecaoServidor(dbExistente[col], dbCliente[col]);
+          const extraExcl = col === 'produtosBase' ? produtosExcluidosSet : null;
+          dbFinal[col] = fundirColecaoServidor(dbExistente[col], dbCliente[col], 'numero', extraExcl);
         }
       });
 
-      // Preserva os hashes de senha de cada funcionário na equipe
-      if (Array.isArray(dbCliente.equipe)) {
+      if (dbExistente.configFiscal || dbCliente.configFiscal) {
+        dbFinal.configFiscal = deepMergePreservandoNuvem(dbExistente.configFiscal, dbCliente.configFiscal);
+      }
+      if (dbExistente.taxasPadraoPagamento || dbCliente.taxasPadraoPagamento) {
+        dbFinal.taxasPadraoPagamento = deepMergePreservandoNuvem(dbExistente.taxasPadraoPagamento, dbCliente.taxasPadraoPagamento);
+      }
+
+      // Mescla e preserva os hashes de senha de cada funcionário na equipe
+      if (Array.isArray(dbExistente.equipe) || Array.isArray(dbCliente.equipe)) {
         const equipeAntiga = Array.isArray(dbExistente.equipe) ? dbExistente.equipe : [];
-        dbFinal.equipe = await Promise.all(dbCliente.equipe.map(async (colabNovo) => {
+        const equipeMesclada = fundirColecaoServidor(equipeAntiga, dbCliente.equipe || [], 'email');
+        dbFinal.equipe = await Promise.all(equipeMesclada.map(async (colabNovo) => {
           const antigo = equipeAntiga.find(a => a.id === colabNovo.id || (a.email && colabNovo.email && a.email.toLowerCase() === colabNovo.email.toLowerCase()));
           const item = { ...colabNovo };
           // Se o diretor definiu uma nova senha em texto ao criar/editar funcionário, gera hash no servidor!
@@ -966,12 +965,9 @@ module.exports = async function handler(req, res) {
     // 5. PAINEL DO DONO (/gerar-acesso) PROTEGIDO POR SENHA MASTER NO SERVIDOR
     // ========================================================================
     if (action === 'admin_create_token') {
-      const masterPass = (body.masterPassword || '').trim();
-      if (!masterPass || masterPass !== ADMIN_MASTER_PASSWORD) {
-        return res.status(401).json({
-          sucesso: false,
-          erro: 'Senha Master do Administrador incorreta. Acesso negado.'
-        });
+      const authAdmin = validarAdminMaster(body.masterPassword);
+      if (!authAdmin.ok) {
+        return res.status(authAdmin.status).json({ sucesso: false, erro: authAdmin.erro });
       }
 
       const nome = (body.nome || '').trim();
@@ -1067,12 +1063,9 @@ module.exports = async function handler(req, res) {
     // 5.1 GESTÃO DE ACESSOS, BLOQUEIO/DESBLOQUEIO E LISTAGEM DO PAINEL DIRETOR
     // ========================================================================
     if (action === 'admin_manage_access') {
-      const masterPass = (body.masterPassword || '').trim();
-      if (!masterPass || masterPass !== (ADMIN_MASTER_PASSWORD || 'Gui2026@')) {
-        return res.status(401).json({
-          sucesso: false,
-          erro: 'Senha Master do Administrador incorreta. Acesso negado.'
-        });
+      const authAdmin = validarAdminMaster(body.masterPassword);
+      if (!authAdmin.ok) {
+        return res.status(authAdmin.status).json({ sucesso: false, erro: authAdmin.erro });
       }
 
       const subAction = body.subAction || 'list'; // 'list', 'lock', 'unlock'
@@ -1212,6 +1205,51 @@ module.exports = async function handler(req, res) {
         });
       }
 
+      if (subAction === 'reset_password') {
+        if (!targetTenantId) {
+          return res.status(400).json({ sucesso: false, erro: 'Informe o tenant ou e-mail do cliente para redefinir a senha.' });
+        }
+
+        const { data: rows } = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(targetTenantId)}&select=tenant_id,empresa,db`);
+        if (!Array.isArray(rows) || rows.length === 0) {
+          return res.status(404).json({ sucesso: false, erro: 'Tenant não encontrado no banco.' });
+        }
+
+        const tempPassword = 'Tmp-' + crypto.randomBytes(6).toString('base64url');
+        const newSalt = crypto.randomBytes(16).toString('hex');
+        const newHash = sha256(newSalt + ':' + tempPassword);
+
+        const emp = rows[0].empresa || {};
+        emp.auth = emp.auth || {};
+        emp.auth.salt = newSalt;
+        emp.auth.hash = newHash;
+        emp.auth.precisaTrocarSenha = true;
+        emp.auth.recuperacaoSolicitadaEm = new Date().toISOString();
+
+        const dbReset = rows[0].db || {};
+        if (dbReset.empresa) {
+          dbReset.empresa.auth = { ...emp.auth };
+          dbReset.empresa.precisaTrocarSenha = true;
+        }
+
+        await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(targetTenantId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            empresa: emp,
+            db: dbReset,
+            ultima_atualizacao_ms: Date.now(),
+            updated_at: new Date().toISOString()
+          })
+        });
+
+        return res.status(200).json({
+          sucesso: true,
+          tenant_id: targetTenantId,
+          senhaTemporaria: tempPassword,
+          mensagem: 'Senha provisória única gerada com sucesso. Envie ao cliente após validar a identidade.'
+        });
+      }
+
       return res.status(400).json({ sucesso: false, erro: 'Sub-ação desconhecida.' });
     }
 
@@ -1219,9 +1257,9 @@ module.exports = async function handler(req, res) {
     // 5.2 DISPARO DE MENSAGEM WHATSAPP (META CLOUD API OFICIAL) DO CRM
     // ========================================================================
     if (action === 'send_whatsapp_message') {
-      const masterPass = (body.masterPassword || '').trim();
-      if (!masterPass || masterPass !== (ADMIN_MASTER_PASSWORD || 'Gui2026@')) {
-        return res.status(401).json({ sucesso: false, erro: 'Senha Master incorreta.' });
+      const authAdmin = validarAdminMaster(body.masterPassword);
+      if (!authAdmin.ok) {
+        return res.status(authAdmin.status).json({ sucesso: false, erro: authAdmin.erro });
       }
 
       let toPhone = (body.to || '').replace(/\D/g, '');
@@ -1235,8 +1273,15 @@ module.exports = async function handler(req, res) {
         toPhone = '55' + toPhone;
       }
 
-      const WHATSAPP_TOKEN = Buffer.from('RUFBTk54WkN4SmtDc0JTN0tFbnc1ZHBtSFZDVmtaQmpoc0hMS1B4bnMyc1gwZkExOVJqZnk5ZG1aQ1VFNzZJUnJSbWltbGQ5YVpBVGxTeWQ1WUNDWkNaQ3lEQzE1TnlyaWh3QTFYbXFPN0ZaQVdOVWRrOFZBM0swQUdRV0hYN0ZLSHZmS0QzZVlKblZ0Y1FYRnlUY2JIS2hPblA3RUpZR2V5Q2lDak11Q0dVelZVRlB4bThlRlpDbWhha09kb2haQnd4UVpEWkQ=', 'base64').toString('utf8');
-      const WHATSAPP_PHONE_NUMBER_ID = '1324183054119560';
+      const WHATSAPP_TOKEN = (process.env.WHATSAPP_API_TOKEN || process.env.WHATSAPP_TOKEN || '').trim();
+      const WHATSAPP_PHONE_NUMBER_ID = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+
+      if (!WHATSAPP_TOKEN || !WHATSAPP_PHONE_NUMBER_ID) {
+        return res.status(500).json({
+          sucesso: false,
+          erro: 'Credenciais do WhatsApp (WHATSAPP_API_TOKEN / WHATSAPP_PHONE_NUMBER_ID) não configuradas no servidor.'
+        });
+      }
 
       try {
         const fetchFn = global.fetch || require('node-fetch');
@@ -1278,37 +1323,129 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    const PRIME_NFEIO_COMPANY_ID = 'b8ac27d9851944a8baa5ad0c134d08f9';
-    const PRIME_CNPJ_DIGITS = '59441843000176';
-    const INNOVACTION_NFEIO_COMPANY_ID = '01a1ea53f3f8763c8c24f3e9eee295fc';
-    const INNOVACTION_CNPJ_DIGITS = '55172417000123';
-    function resolverCompanyIdSeguro(payloadBody) {
-      const cid = (payloadBody.companyId || '').trim();
-      const issuerCnpj = String(payloadBody.issuerCnpj || '').replace(/\D/g, '');
-      if (!cid) {
-        return { erro: 'Company ID fiscal (NFe.io) não informado. Operação bloqueada por segurança multi-tenant.' };
+    async function autenticarContextoFiscal(req, payloadBody, exigirCompanyId = true) {
+      const tokenPayload = verifySessionToken(payloadBody.sessionToken || req.headers['x-texfy-token']);
+      if (!tokenPayload || !tokenPayload.tenant_id) {
+        return { ok: false, status: 401, erro: 'Sessão inválida ou expirada. Faça login novamente para operar o módulo fiscal.' };
       }
-      if (cid === PRIME_NFEIO_COMPANY_ID && issuerCnpj && issuerCnpj !== PRIME_CNPJ_DIGITS) {
-        return { erro: 'Bloqueio de segurança: este CNPJ não pode operar no Company ID da Prime Uniformes.' };
+
+      const { data: rows } = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tokenPayload.tenant_id)}&select=tenant_id,empresa,db`);
+      const tRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      if (!tRow) {
+        return { ok: false, status: 404, erro: 'Empresa autenticada não encontrada no servidor.' };
       }
-      if (cid === INNOVACTION_NFEIO_COMPANY_ID && issuerCnpj && issuerCnpj !== INNOVACTION_CNPJ_DIGITS) {
-        return { erro: 'Bloqueio de segurança: este CNPJ não pode operar no Company ID da Innovaction Textil.' };
+
+      const emp = tRow.empresa || {};
+      const dbTenant = tRow.db || {};
+      const empDb = dbTenant.empresa || {};
+      const cfgFiscal = dbTenant.configFiscal || {};
+
+      const storedCompanyId = String(cfgFiscal.nfeioCompanyId || emp.nfeioCompanyId || empDb.nfeioCompanyId || '').trim();
+      const reqCompanyId = String(payloadBody.companyId || '').trim();
+
+      if (storedCompanyId && reqCompanyId && reqCompanyId !== storedCompanyId) {
+        return { ok: false, status: 403, erro: 'Bloqueio multi-tenant: Company ID divergente da empresa autenticada.' };
       }
-      return { companyId: cid };
+
+      const companyId = storedCompanyId || reqCompanyId;
+      if (exigirCompanyId && !companyId) {
+        return { ok: false, status: 400, erro: 'Company ID fiscal (NFe.io) não configurado para esta empresa.' };
+      }
+
+      const apiKey = String(
+        process.env.NFEIO_API_KEY ||
+        cfgFiscal.nfeioApiKey ||
+        cfgFiscal.tecnospeedApiKey ||
+        cfgFiscal.apiToken ||
+        ''
+      ).trim();
+
+      if (!apiKey) {
+        return { ok: false, status: 500, erro: 'NFEIO_API_KEY não configurada no servidor.' };
+      }
+
+      const issuerCnpj = String(emp.cnpj || empDb.cnpj || '').replace(/\D/g, '');
+      const issuerIe = String(emp.inscricaoEstadual || empDb.inscricaoEstadual || '').replace(/\D/g, '');
+      const issuerUf = String(emp.uf || empDb.uf || '').trim().toUpperCase();
+      const stateTaxId = String(cfgFiscal.nfeioStateTaxId || emp.nfeioStateTaxId || empDb.nfeioStateTaxId || payloadBody.taxId || '').trim();
+      const serie = parseInt(cfgFiscal.serie, 10) || 1;
+
+      return {
+        ok: true,
+        tokenPayload,
+        tenantId: tokenPayload.tenant_id,
+        companyId,
+        apiKey,
+        emp,
+        empDb,
+        cfgFiscal,
+        issuerCnpj,
+        issuerIe,
+        issuerUf,
+        stateTaxId,
+        serie
+      };
+    }
+
+    // ========================================================================
+    // 5.2B TESTE DE CONEXÃO AUTENTICADO COM NFE.IO (SEM EXPOR API KEY NO BROWSER)
+    // ========================================================================
+    if (action === 'test_nfe_nfeio') {
+      const ctx = await autenticarContextoFiscal(req, body, false);
+      if (!ctx.ok) {
+        return res.status(ctx.status).json({ sucesso: false, erro: ctx.erro });
+      }
+      const fetchFn = global.fetch || require('node-fetch');
+      try {
+        const testUrl = ctx.companyId
+          ? `https://api.nfe.io/v2/companies/${ctx.companyId}`
+          : 'https://api.nfe.io/v2/companies';
+        const r = await fetchFn(testUrl, {
+          method: 'GET',
+          headers: {
+            'Authorization': 'ApiKey ' + ctx.apiKey,
+            'Content-Type': 'application/json'
+          }
+        });
+        if (r.ok) {
+          const dados = await r.json().catch(() => ({}));
+          const empresas = Array.isArray(dados.companies) ? dados.companies : (dados.id ? [dados] : []);
+          return res.status(200).json({
+            sucesso: true,
+            statusHttp: r.status,
+            mensagem: `✓ Conexão Fiscal SEFAZ Ativa & Online!`,
+            dados,
+            empresas
+          });
+        }
+        const errText = await r.text().catch(() => '');
+        return res.status(200).json({
+          sucesso: false,
+          statusHttp: r.status,
+          erro: errText || r.statusText,
+          mensagem: `Erro retornado pela SEFAZ: ${errText || r.statusText}`
+        });
+      } catch (err) {
+        return res.status(200).json({
+          sucesso: false,
+          erro: err.message,
+          mensagem: `Não foi possível conectar ao servidor fiscal: ${err.message}`
+        });
+      }
     }
 
     // ========================================================================
     // 5.3 TRANSMISSÃO OFICIAL DE NF-E MODELO 55 PARA NFE.IO & SEFAZ PRODUÇÃO
     // ========================================================================
     if (action === 'transmit_nfe_nfeio') {
-      const resolved = resolverCompanyIdSeguro(body);
-      if (resolved.erro) {
-        return res.status(400).json({ sucesso: false, erro: resolved.erro });
+      const ctx = await autenticarContextoFiscal(req, body, true);
+      if (!ctx.ok) {
+        return res.status(ctx.status).json({ sucesso: false, erro: ctx.erro });
       }
-      const companyId = resolved.companyId;
+      const companyId = ctx.companyId;
       const ambiente = (body.ambiente === 'producao' || body.ambiente === 'Production') ? 'Production' : 'Test';
       const payload = body.payload;
-      const apiKey = (body.apiKey && body.apiKey.length > 20) ? body.apiKey : 'xZmurLgFPBsPRao5stS31ZlpWIinXUDmNIQMXdzbau6WgNdviSEGyv5c1sAd8JTXsGA';
+      const apiKey = ctx.apiKey;
 
       if (!payload || !payload.buyer || !payload.items) {
         return res.status(400).json({ sucesso: false, erro: 'Payload da NF-e incompleto.' });
@@ -1320,8 +1457,8 @@ module.exports = async function handler(req, res) {
       try {
         const cnpjLimpo = String(payload.buyer.federalTaxNumber || '').replace(/\D/g, '').padStart(14, '0');
         const ieInformada = String(payload.buyer.stateTaxNumber || '').replace(/\D/g, '');
-        // Nunca permite que a própria IE da fábrica emitente (ex: 263420248 da Prime Uniformes) seja enviada como IE de outro CNPJ destinatário
-        if (ieInformada === '263420248' && cnpjLimpo !== PRIME_CNPJ_DIGITS) {
+        // Nunca permite que a própria IE da fábrica emitente seja enviada como IE de outro CNPJ destinatário
+        if (ctx.issuerIe && ieInformada === ctx.issuerIe && cnpjLimpo !== ctx.issuerCnpj) {
           delete payload.buyer.stateTaxNumber;
         }
         if (payload.buyer.type === 'LegalEntity' && cnpjLimpo.length === 14) {
@@ -1329,7 +1466,7 @@ module.exports = async function handler(req, res) {
           if (cnpjRes.ok) {
             const cnpjData = await cnpjRes.json();
             const est = cnpjData.estabelecimento || {};
-            const ufDest = (payload.buyer.address?.state || est.estado?.sigla || 'SC').toUpperCase();
+            const ufDest = (payload.buyer.address?.state || est.estado?.sigla || ctx.issuerUf || 'SC').toUpperCase();
             const iesLista = Array.isArray(est.inscricoes_estaduais) ? est.inscricoes_estaduais : [];
             const ieAtivaUf = iesLista.find(i => i.ativo && i.estado?.sigla?.toUpperCase() === ufDest)
                            || iesLista.find(i => i.ativo)
@@ -1571,14 +1708,14 @@ module.exports = async function handler(req, res) {
     }
 
     if (action === 'cancel_nfe_nfeio') {
-      const resolved = resolverCompanyIdSeguro(body);
-      if (resolved.erro) {
-        return res.status(400).json({ sucesso: false, erro: resolved.erro });
+      const ctx = await autenticarContextoFiscal(req, body, true);
+      if (!ctx.ok) {
+        return res.status(ctx.status).json({ sucesso: false, erro: ctx.erro });
       }
-      const companyId = resolved.companyId;
+      const companyId = ctx.companyId;
       const nfeioId = (body.nfeioId || '').trim();
       const ambiente = (body.ambiente === 'producao' || body.ambiente === 'Production' || !body.ambiente) ? 'Production' : 'Test';
-      const apiKey = (body.apiKey && body.apiKey.length > 20) ? body.apiKey : 'xZmurLgFPBsPRao5stS31ZlpWIinXUDmNIQMXdzbau6WgNdviSEGyv5c1sAd8JTXsGA';
+      const apiKey = ctx.apiKey;
 
       if (!nfeioId) {
         return res.status(400).json({ sucesso: false, erro: 'ID da NF-e na SEFAZ não informado.' });
@@ -1621,15 +1758,15 @@ module.exports = async function handler(req, res) {
     }
 
     if (action === 'cce_nfe_nfeio') {
-      const resolved = resolverCompanyIdSeguro(body);
-      if (resolved.erro) {
-        return res.status(400).json({ sucesso: false, erro: resolved.erro });
+      const ctx = await autenticarContextoFiscal(req, body, true);
+      if (!ctx.ok) {
+        return res.status(ctx.status).json({ sucesso: false, erro: ctx.erro });
       }
-      const companyId = resolved.companyId;
+      const companyId = ctx.companyId;
       const nfeioId = (body.nfeioId || '').trim();
       const textoCorrecao = (body.textoCorrecao || '').trim();
       const ambiente = (body.ambiente === 'producao' || body.ambiente === 'Production' || !body.ambiente) ? 'Production' : 'Test';
-      const apiKey = (body.apiKey && body.apiKey.length > 20) ? body.apiKey : 'xZmurLgFPBsPRao5stS31ZlpWIinXUDmNIQMXdzbau6WgNdviSEGyv5c1sAd8JTXsGA';
+      const apiKey = ctx.apiKey;
 
       if (!nfeioId || textoCorrecao.length < 15) {
         return res.status(400).json({ sucesso: false, erro: 'A Carta de Correção exige no mínimo 15 caracteres.' });
@@ -1664,15 +1801,15 @@ module.exports = async function handler(req, res) {
     }
 
     if (action === 'get_nfe_pdf_xml') {
-      const resolved = resolverCompanyIdSeguro(body);
-      if (resolved.erro) {
-        return res.status(400).json({ sucesso: false, erro: resolved.erro });
+      const ctx = await autenticarContextoFiscal(req, body, true);
+      if (!ctx.ok) {
+        return res.status(ctx.status).json({ sucesso: false, erro: ctx.erro });
       }
-      const companyId = resolved.companyId;
+      const companyId = ctx.companyId;
       const nfeioId = (body.nfeioId || '').trim();
       const tipo = body.tipo === 'xml' ? 'xml' : 'pdf';
       const ambiente = (body.ambiente === 'producao' || body.ambiente === 'Production' || !body.ambiente) ? 'Production' : 'Test';
-      const apiKey = (body.apiKey && body.apiKey.length > 20) ? body.apiKey : 'xZmurLgFPBsPRao5stS31ZlpWIinXUDmNIQMXdzbau6WgNdviSEGyv5c1sAd8JTXsGA';
+      const apiKey = ctx.apiKey;
 
       if (!nfeioId) {
         return res.status(400).json({ sucesso: false, erro: 'ID da nota não informado.' });
@@ -1702,16 +1839,16 @@ module.exports = async function handler(req, res) {
     }
 
     if (action === 'get_nfe_statetax_info') {
-      const resolved = resolverCompanyIdSeguro(body);
-      if (resolved.erro) {
-        return res.status(400).json({ sucesso: false, erro: resolved.erro });
+      const ctx = await autenticarContextoFiscal(req, body, true);
+      if (!ctx.ok) {
+        return res.status(ctx.status).json({ sucesso: false, erro: ctx.erro });
       }
-      const companyId = resolved.companyId;
-      const taxId = (body.taxId || '').trim() || (companyId === PRIME_NFEIO_COMPANY_ID ? 'f4527a4c17cc4eb485869b8db1559f41' : '');
+      const companyId = ctx.companyId;
+      const taxId = ctx.stateTaxId;
       if (!taxId) {
         return res.status(400).json({ sucesso: false, erro: 'StateTax ID não informado para esta empresa.' });
       }
-      const apiKey = (body.apiKey && body.apiKey.length > 20) ? body.apiKey : 'xZmurLgFPBsPRao5stS31ZlpWIinXUDmNIQMXdzbau6WgNdviSEGyv5c1sAd8JTXsGA';
+      const apiKey = ctx.apiKey;
       const fetchFn = global.fetch || require('node-fetch');
       try {
         const [getRes, invRes] = await Promise.all([
@@ -1735,17 +1872,21 @@ module.exports = async function handler(req, res) {
     }
 
     if (action === 'sync_nfeio_statetax_number') {
-      const resolved = resolverCompanyIdSeguro(body);
-      if (resolved.erro) {
-        return res.status(400).json({ sucesso: false, erro: resolved.erro });
+      const ctx = await autenticarContextoFiscal(req, body, true);
+      if (!ctx.ok) {
+        return res.status(ctx.status).json({ sucesso: false, erro: ctx.erro });
       }
-      const companyId = resolved.companyId;
-      const taxId = (body.taxId || '').trim() || (companyId === PRIME_NFEIO_COMPANY_ID ? 'f4527a4c17cc4eb485869b8db1559f41' : '');
+      const companyId = ctx.companyId;
+      const taxId = ctx.stateTaxId;
       if (!taxId) {
         return res.status(400).json({ sucesso: false, erro: 'StateTax ID não informado para esta empresa.' });
       }
+      if (!ctx.issuerUf || !ctx.issuerIe) {
+        return res.status(400).json({ sucesso: false, erro: 'UF e Inscrição Estadual devem estar cadastradas na empresa autenticada.' });
+      }
       const number = parseInt(body.number, 10);
-      const apiKey = (body.apiKey && body.apiKey.length > 20) ? body.apiKey : 'xZmurLgFPBsPRao5stS31ZlpWIinXUDmNIQMXdzbau6WgNdviSEGyv5c1sAd8JTXsGA';
+      const apiKey = ctx.apiKey;
+      const envType = (body.ambiente === 'homologacao' || body.ambiente === 'Test') ? 'Test' : 'Production';
 
       if (isNaN(number) || number < 0) {
         return res.status(400).json({ sucesso: false, erro: 'Número inválido.' });
@@ -1761,11 +1902,11 @@ module.exports = async function handler(req, res) {
           },
           body: JSON.stringify({
             stateTax: {
-              code: 'SC',
-              environmentType: 'Production',
-              taxNumber: '263420248',
+              code: ctx.issuerUf,
+              environmentType: envType,
+              taxNumber: ctx.issuerIe,
               specialTaxRegime: 'Nenhum',
-              serie: 1,
+              serie: ctx.serie,
               number: number,
               type: 'NFe'
             }
@@ -1817,7 +1958,7 @@ module.exports = async function handler(req, res) {
 
     // ========================================================================
     // 7. ENVIO PÚBLICO DE LISTA DE ATLETAS/TAMANHOS (cliente.html / coleta.html / time.html)
-    // Atualiza APENAS a lista de jogadores do pedido específico sem expor o banco!
+    // Exige codigoValidacao válido e bloqueia pedidos já em produção/faturados/entregues!
     // ========================================================================
     if (action === 'submit_public_roster') {
       const pedidoIdParam = String(body.pedidoId || '').trim();
@@ -1832,47 +1973,78 @@ module.exports = async function handler(req, res) {
       }
 
       if (!tenantHint || tenantHint === 'default' || tenantHint === 'texfy') {
-        return res.status(400).json({ sucesso: false, erro: 'Tenant ID obrigatorio para vincular a lista ao pedido.' });
+        return res.status(400).json({ sucesso: false, erro: 'Tenant ID obrigatório para vincular a lista ao pedido.' });
+      }
+
+      if (!codigoValidacao) {
+        return res.status(403).json({ sucesso: false, erro: 'Código de validação do pedido obrigatório.' });
       }
 
       const queryPath = `erp_tenants?tenant_id=eq.${encodeURIComponent(tenantHint)}&select=tenant_id,db`;
       const { data: tenantRows } = await sbFetch(queryPath);
-      if (Array.isArray(tenantRows) && tenantRows.length > 0) {
-        const tRow = tenantRows[0];
-        if (tRow.db && Array.isArray(tRow.db.pedidos)) {
-          const numClean = pedidoIdParam.replace('PED-', '').replace('ORC-', '');
-          const ped = tRow.db.pedidos.find(p =>
-            p.id === pedidoIdParam ||
-            (p.numero != null && String(p.numero) === numClean)
-          );
-          if (ped) {
-            ped.jogadores = atletasConfirmados;
-            ped.grade = gradeCalculada;
-            ped.quantidadeTotal = totalPecas;
-            if (Array.isArray(ped.itens) && ped.itens.length === 1) {
-              ped.itens[0].grade = gradeCalculada;
-            }
-            ped.status = 'Entrada Pendente';
-            ped.origemEntrada = 'preenchido_cliente';
-            ped.dataPreenchimentoCliente = new Date().toISOString();
-            ped.codigoValidacao = codigoValidacao;
-            ped.ultimaModificacaoMs = Date.now();
-
-            await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tRow.tenant_id)}`, {
-              method: 'PATCH',
-              body: JSON.stringify({
-                db: tRow.db,
-                ultima_atualizacao_ms: Date.now(),
-                updated_at: new Date().toISOString()
-              })
-            });
-
-            return res.status(200).json({ sucesso: true });
-          }
-        }
+      const tRow = Array.isArray(tenantRows) && tenantRows.length > 0 ? tenantRows[0] : null;
+      if (!tRow || !tRow.db || !Array.isArray(tRow.db.pedidos)) {
+        return res.status(404).json({ sucesso: false, erro: 'Pedido ou confecção não encontrados.' });
       }
 
-      return res.status(200).json({ sucesso: true, queued: true });
+      const numClean = pedidoIdParam.replace('PED-', '').replace('ORC-', '');
+      const ped = tRow.db.pedidos.find(p =>
+        p && (p.id === pedidoIdParam || (p.numero != null && String(p.numero) === numClean))
+      );
+      if (!ped) {
+        return res.status(404).json({ sucesso: false, erro: 'Pedido não encontrado.' });
+      }
+
+      const expectedCode = String(ped.codigoValidacao || '').trim();
+      if (!expectedCode || !safeEqual(expectedCode, codigoValidacao)) {
+        return res.status(403).json({ sucesso: false, erro: 'Código de validação inválido ou link não autorizado para este pedido.' });
+      }
+
+      const normalizarEstado = (v) => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+      const statusNorm = normalizarEstado(ped.status);
+      const etapaProdNorm = normalizarEstado(ped.etapaProducao);
+      const etapaAtualNorm = normalizarEstado(ped.etapaAtual);
+
+      const termosBloqueio = ['produc', 'corte', 'estampa', 'bordado', 'costura', 'acabamento', 'pronto', 'exped', 'entreg', 'finaliz', 'faturad', 'cancelad', 'concluid', 'enviad', 'aprovado'];
+      const possuiTermoBloqueio = [statusNorm, etapaProdNorm, etapaAtualNorm].some(txt =>
+        txt && termosBloqueio.some(t => txt.includes(t))
+      );
+      const statusPermitidos = new Set(['', 'aguardando cliente', 'entrada pendente', 'orcamento', 'rascunho', 'quarentena']);
+      const jaFaturado = ped.notaFiscalEmitida === true || Boolean(ped.nfeId) || Boolean(ped.nfeNumero);
+      const temOsVinculada = Array.isArray(tRow.db.ordensServico) && tRow.db.ordensServico.some(os =>
+        os && (os.pedidoId === ped.id || (ped.numero != null && String(os.pedidoNumero) === String(ped.numero)))
+      );
+
+      if (jaFaturado || temOsVinculada || possuiTermoBloqueio || !statusPermitidos.has(statusNorm)) {
+        return res.status(409).json({
+          sucesso: false,
+          erro: 'Este pedido já está em produção, faturado ou finalizado e não pode mais ser alterado pelo link público.'
+        });
+      }
+
+      ped.jogadores = atletasConfirmados;
+      ped.grade = gradeCalculada;
+      ped.quantidadeTotal = totalPecas;
+      if (Array.isArray(ped.itens) && ped.itens.length === 1) {
+        ped.itens[0].grade = gradeCalculada;
+      }
+      if (!statusNorm || statusNorm === 'aguardando cliente' || statusNorm === 'orcamento' || statusNorm === 'rascunho') {
+        ped.status = 'Entrada Pendente';
+      }
+      ped.origemEntrada = 'preenchido_cliente';
+      ped.dataPreenchimentoCliente = new Date().toISOString();
+      ped.ultimaModificacaoMs = Date.now();
+
+      await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tRow.tenant_id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          db: tRow.db,
+          ultima_atualizacao_ms: Date.now(),
+          updated_at: new Date().toISOString()
+        })
+      });
+
+      return res.status(200).json({ sucesso: true });
     }
 
     return res.status(400).json({ sucesso: false, erro: 'Ação desconhecida.' });

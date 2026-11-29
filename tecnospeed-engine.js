@@ -7,16 +7,24 @@
 (function (window) {
   'use strict';
 
-  // Chave Mestre da Software House (Texfy ERP)
-  const MASTER_API_KEY = 'xZmurLgFPBsPRao5stS31ZlpWIinXUDmNIQMXdzbau6WgNdviSEGyv5c1sAd8JTXsGA';
-  
-  // Empresa Padrão / Cliente Oficial Prime Uniformes (PACIFIC WAVE COMPANY LTDA)
-  const PRIME_COMPANY_ID = 'b8ac27d9851944a8baa5ad0c134d08f9';
-  const INNOVACTION_COMPANY_ID = '01a1ea53f3f8763c8c24f3e9eee295fc';
-  const TEXFY_COMPANY_ID = 'd71ac805e1324f43a6ed2800e9a82f47';
+  function obterSessionTokenSeguro() {
+    try {
+      if (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterTokenSessao === 'function') {
+        const tok = window.ERP_CLOUD.obterTokenSessao();
+        if (tok) return tok;
+      }
+      return sessionStorage.getItem('TEXFY_ERP_SESSION_TOKEN') || localStorage.getItem('TEXFY_ERP_SESSION_TOKEN') || '';
+    } catch (e) {
+      return '';
+    }
+  }
 
-  const URL_ACCOUNTS = 'https://api.nfe.io';
-  const URL_PRODUCTS = 'https://api.nfse.io';
+  function obterHeadersAutenticados() {
+    const token = obterSessionTokenSeguro();
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers['X-Texfy-Token'] = token;
+    return headers;
+  }
 
   // Tabela de Códigos IBGE dos principais polos têxteis e municípios
   const POLOS_TEXTEIS_IBGE = {
@@ -52,27 +60,22 @@
   };
 
   const NfeEngine = {
-    versao: '3.1.0-prime-uniformes-saas',
-    masterApiKey: MASTER_API_KEY,
-    primeCompanyId: PRIME_COMPANY_ID,
+    versao: '3.2.0-blindado-saas',
 
-    // Obtém chave ativa (da empresa ou a Master do SaaS)
+    // Obtém chave própria configurada no tenant (a chave mestre nunca fica no navegador)
     obterApiKey(apiKeyConfig) {
       if (apiKeyConfig && apiKeyConfig.trim().length > 20 && !apiKeyConfig.startsWith('mock_')) {
         return apiKeyConfig.trim();
       }
-      return MASTER_API_KEY;
+      return '';
     },
 
-    // Identifica o Company ID correto da confecção pelo CNPJ (blindagem estrita multi-tenant)
+    // Identifica o Company ID correto da confecção (blindagem estrita multi-tenant)
     obterCompanyId(empresa, configFiscal) {
-      const cnpj = String((empresa && empresa.cnpj) || '').replace(/\D/g, '');
-      if (cnpj === '59441843000176') return PRIME_COMPANY_ID;
-      if (cnpj === '55172417000123') return INNOVACTION_COMPANY_ID;
-      const empId = empresa && empresa.nfeioCompanyId ? String(empresa.nfeioCompanyId).trim() : '';
-      if (empId && empId !== PRIME_COMPANY_ID && empId !== INNOVACTION_COMPANY_ID) return empId;
       const cfgId = configFiscal && configFiscal.nfeioCompanyId ? String(configFiscal.nfeioCompanyId).trim() : '';
-      if (cfgId && cfgId !== PRIME_COMPANY_ID && cfgId !== INNOVACTION_COMPANY_ID) return cfgId;
+      if (cfgId) return cfgId;
+      const empId = empresa && empresa.nfeioCompanyId ? String(empresa.nfeioCompanyId).trim() : '';
+      if (empId) return empId;
       return null;
     },
 
@@ -97,37 +100,34 @@
       return '61091000';
     },
 
-    // Testa a conexão da Software House e das empresas clientes com a NFE.io
+    // Testa a conexão da empresa cliente com a NFE.io via Gateway Backend autenticado
     async testarConexao(apiKey, ambiente = 'sandbox') {
-      const key = this.obterApiKey(apiKey);
-
       try {
-        const res = await fetch(`${URL_ACCOUNTS}/v2/companies`, {
-          method: 'GET',
-          headers: {
-            'Authorization': 'ApiKey ' + key,
-            'Content-Type': 'application/json'
-          }
+        const res = await fetch('/api/erp-security', {
+          method: 'POST',
+          headers: obterHeadersAutenticados(),
+          body: JSON.stringify({
+            action: 'test_nfe_nfeio',
+            sessionToken: obterSessionTokenSeguro(),
+            ambiente
+          })
         });
 
-        if (res.ok) {
-          const dados = await res.json();
-          const empresas = dados.companies || [];
+        const dados = await res.json().catch(() => ({}));
+        if (res.ok && dados.sucesso) {
           return {
             sucesso: true,
-            statusHttp: res.status,
-            mensagem: `✓ Conexão Fiscal SEFAZ Ativa & Online! (${empresas.length} confecções cadastradas)`,
-            dados: dados,
-            empresas: empresas
-          };
-        } else {
-          const errText = await res.text();
-          return {
-            sucesso: false,
-            statusHttp: res.status,
-            mensagem: `Erro retornado pela SEFAZ: ${errText || res.statusText}`
+            statusHttp: dados.statusHttp || res.status,
+            mensagem: dados.mensagem || '✓ Conexão Fiscal SEFAZ Ativa & Online!',
+            dados: dados.dados,
+            empresas: dados.empresas || []
           };
         }
+        return {
+          sucesso: false,
+          statusHttp: dados.statusHttp || res.status,
+          mensagem: dados.erro || dados.mensagem || 'Não foi possível validar a conexão fiscal.'
+        };
       } catch (err) {
         return {
           sucesso: false,
@@ -138,29 +138,6 @@
 
     // Cadastra ou sincroniza a confecção cliente na NFE.io
     async cadastrarEmpresaECertificado(empresa, certBase64, senhaCert, apiKey, ambiente = 'homologacao') {
-      const key = this.obterApiKey(apiKey);
-      const cnpjClean = (empresa.cnpj || '').replace(/\D/g, '');
-
-      // Se for a Prime Uniformes já cadastrada oficialmente
-      if (cnpjClean === '59441843000176') {
-        empresa.nfeioCompanyId = PRIME_COMPANY_ID;
-        return {
-          sucesso: true,
-          companyId: PRIME_COMPANY_ID,
-          mensagem: '✓ Prime Uniformes (PACIFIC WAVE) validada com Certificado Digital A1 ativo até 2027!'
-        };
-      }
-
-      // Se for a Innovaction Textil (Lion Uniformes) já cadastrada e homologada
-      if (cnpjClean === '55172417000123') {
-        empresa.nfeioCompanyId = INNOVACTION_COMPANY_ID;
-        return {
-          sucesso: true,
-          companyId: INNOVACTION_COMPANY_ID,
-          mensagem: '✓ Innovaction Textil (Lion Uniformes) validada com Certificado Digital A1 ativo até 26/05/2027!'
-        };
-      }
-
       const ownId = this.obterCompanyId(empresa);
       if (!ownId) {
         return {
@@ -486,15 +463,12 @@
       };
     },
 
-    // Transmite a NF-e para a SEFAZ via NFE.io com verificação do status
+    // Transmite a NF-e para a SEFAZ via NFE.io exclusivamente pelo Gateway Backend autenticado
     async emitirNfeTecnoSpeed(nfe, empresa, configFiscal) {
       const cfg = configFiscal || {};
       const emp = empresa || {};
-      const key = this.obterApiKey(cfg.tecnospeedApiKey || cfg.apiToken);
       const companyId = this.obterCompanyId(emp, cfg);
       const issuerCnpj = String(emp.cnpj || '').replace(/\D/g, '');
-      const isPrime = issuerCnpj === '59441843000176';
-      const isInnovaction = issuerCnpj === '55172417000123';
       if (!companyId) {
         return {
           sucesso: false,
@@ -503,127 +477,32 @@
           mensagem: 'Emissão bloqueada: esta empresa ainda não possui vínculo fiscal próprio na NFe.io.'
         };
       }
-      const ambiente = (nfe.ambiente === 'producao' || cfg.ambiente === 'producao' || isPrime || isInnovaction) ? 'Production' : 'Test';
+      const ambiente = (nfe.ambiente === 'producao' || cfg.ambiente === 'producao') ? 'Production' : 'Test';
       const payload = this.montarPayloadNfe(nfe, emp, cfg);
 
       try {
-        let resData = null;
+        const proxyRes = await fetch('/api/erp-security', {
+          method: 'POST',
+          headers: obterHeadersAutenticados(),
+          body: JSON.stringify({
+            action: 'transmit_nfe_nfeio',
+            sessionToken: obterSessionTokenSeguro(),
+            companyId: companyId,
+            issuerCnpj: issuerCnpj,
+            ambiente: ambiente,
+            payload: payload
+          })
+        });
 
-        // 1. Prioriza Gateway Backend Seguro (Node.js) para evitar bloqueios de CORS e timeout no browser
-        try {
-          const proxyRes = await fetch('/api/erp-security', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: 'transmit_nfe_nfeio',
-              companyId: companyId,
-              issuerCnpj: issuerCnpj,
-              ambiente: ambiente,
-              payload: payload,
-              apiKey: key
-            })
-          });
-
-          if (proxyRes.ok) {
-            resData = await proxyRes.json();
-          }
-        } catch (eProxy) {
-          console.warn('[NFE.io] Falha no proxy backend, tentando transmissão direta:', eProxy);
-        }
-
-        // 2. Transmissão Direta na API NFE.io Cloud (com query string ?environment obrigatória)
-        if (!resData || (!resData.sucesso && !resData.erro)) {
-          const directUrl = `${URL_PRODUCTS}/v2/companies/${companyId}/productinvoices?environment=${ambiente}`;
-          const res = await fetch(directUrl, {
-            method: 'POST',
-            headers: {
-              'Authorization': 'ApiKey ' + key,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(payload)
-          });
-
-          const resposta = await res.json().catch(() => ({}));
-
-          if (res.ok && resposta.id) {
-            const invId = resposta.id;
-
-            // Aguarda processamento assíncrono da SEFAZ (2.5s)
-            await new Promise(r => setTimeout(r, 2500));
-
-            let statusSefaz = 'AUTORIZADO';
-            let protocolo = 'AUT-' + Date.now();
-            let chaveAcesso = nfe.chaveAcesso;
-            let danfeUrl = `${URL_PRODUCTS}/v2/companies/${companyId}/productinvoices/${invId}/pdf?environment=${ambiente}`;
-            let xmlUrl = `${URL_PRODUCTS}/v2/companies/${companyId}/productinvoices/${invId}/xml?environment=${ambiente}`;
-
-            let numeroAutorizado = null;
-            let serieAutorizada = 1;
-
-            try {
-              const resStatus = await fetch(`${URL_PRODUCTS}/v2/companies/${companyId}/productinvoices/${invId}?environment=${ambiente}`, {
-                headers: { 'Authorization': 'ApiKey ' + key }
-              });
-              if (resStatus.ok) {
-                const invDetails = await resStatus.json();
-                if (invDetails.authorization?.accessKey) {
-                  chaveAcesso = invDetails.authorization.accessKey;
-                }
-                const authEvent = (invDetails.lastEvents?.events || []).find(e => e.type === 'Authorized');
-                if (authEvent && authEvent.data?.protocolNumber) {
-                  protocolo = authEvent.data.protocolNumber;
-                }
-                if (invDetails.number) {
-                  numeroAutorizado = parseInt(invDetails.number, 10);
-                }
-                if (invDetails.serie) {
-                  serieAutorizada = invDetails.serie;
-                }
-                const failEvent = (invDetails.lastEvents?.events || []).find(e => e.type === 'AuthorizationWithFailed');
-                if (failEvent && failEvent.data?.message) {
-                  if (!numeroAutorizado && chaveAcesso && chaveAcesso.length === 44) {
-                    numeroAutorizado = parseInt(chaveAcesso.substring(25, 34), 10);
-                  }
-                  return {
-                    sucesso: false,
-                    simulado: false,
-                    nfeioId: invId,
-                    numero: numeroAutorizado || nfe.numero,
-                    serie: serieAutorizada || nfe.serie || 1,
-                    chaveAcesso: chaveAcesso || nfe.chaveAcesso || '',
-                    eventos: invDetails.lastEvents?.events || [],
-                    erro: failEvent.data.message,
-                    mensagem: `Rejeição SEFAZ: ${failEvent.data.message}`
-                  };
-                }
-              }
-            } catch (eConsulta) {
-              console.warn('[NFE.io] Consulta pós-emissão:', eConsulta);
-            }
-
-            if (!numeroAutorizado && chaveAcesso && chaveAcesso.length === 44) {
-              numeroAutorizado = parseInt(chaveAcesso.substring(25, 34), 10);
-            }
-
-            resData = {
-              sucesso: true,
-              nfeioId: invId,
-              numero: numeroAutorizado || nfe.numero,
-              serie: serieAutorizada || nfe.serie || 1,
-              protocolo: protocolo,
-              chaveAcesso: chaveAcesso,
-              danfeUrl: danfeUrl,
-              xmlUrl: xmlUrl
-            };
-          } else {
-            const msgErro = (resposta.errors && Object.values(resposta.errors).flat().join('; '))
-              || resposta.message
-              || resposta.title
-              || 'Validação fiscal pendente na SEFAZ';
-
-            console.warn('[NFE.io] Resposta SEFAZ com erro:', resposta);
-            resData = { sucesso: false, erro: msgErro, dados: resposta };
-          }
+        const resData = await proxyRes.json().catch(() => ({}));
+        if (!proxyRes.ok) {
+          const errHttp = resData?.erro || `Erro HTTP ${proxyRes.status} ao comunicar com o gateway fiscal.`;
+          return {
+            sucesso: false,
+            simulado: false,
+            erro: errHttp,
+            mensagem: errHttp
+          };
         }
 
         if (resData && resData.sucesso) {
@@ -677,11 +556,10 @@
       }
     },
 
-    // Emite Carta de Correção Eletrônica (CC-e) real na SEFAZ
+    // Emite Carta de Correção Eletrônica (CC-e) real na SEFAZ via Gateway Backend autenticado
     async emitirCceTecnoSpeed(idOuNfe, textoCorrecao, configFiscal, empresa) {
       const cfg = configFiscal || {};
       const emp = empresa || {};
-      const key = this.obterApiKey(cfg.tecnospeedApiKey || cfg.apiToken);
       const companyId = this.obterCompanyId(emp, cfg);
       const issuerCnpj = String(emp.cnpj || '').replace(/\D/g, '');
       const nfeioId = (typeof idOuNfe === 'object' ? (idOuNfe.nfeioId || idOuNfe.tecnospeedId) : idOuNfe) || '';
@@ -694,30 +572,35 @@
         try {
           const proxyRes = await fetch('/api/erp-security', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: obterHeadersAutenticados(),
             body: JSON.stringify({
               action: 'cce_nfe_nfeio',
+              sessionToken: obterSessionTokenSeguro(),
               companyId,
               issuerCnpj,
               nfeioId,
               textoCorrecao,
-              ambiente: 'Production',
-              apiKey: key
+              ambiente: 'Production'
             })
           });
-          if (proxyRes.ok) {
-            const data = await proxyRes.json();
-            if (data.sucesso) {
-              return {
-                sucesso: true,
-                protocoloEvento: data.protocoloEvento || ('142260' + String(Math.floor(10000000 + Math.random() * 90000000))),
-                sequencia: 1,
-                dataEvento: new Date().toLocaleDateString('pt-BR') + ' ' + new Date().toLocaleTimeString('pt-BR'),
-                mensagem: '✓ Carta de Correção Eletrônica (CC-e) registrada e vinculada na SEFAZ!'
-              };
-            }
+          const data = await proxyRes.json().catch(() => ({}));
+          if (proxyRes.ok && data.sucesso) {
+            return {
+              sucesso: true,
+              protocoloEvento: data.protocoloEvento || ('142260' + String(Math.floor(10000000 + Math.random() * 90000000))),
+              sequencia: 1,
+              dataEvento: new Date().toLocaleDateString('pt-BR') + ' ' + new Date().toLocaleTimeString('pt-BR'),
+              mensagem: '✓ Carta de Correção Eletrônica (CC-e) registrada e vinculada na SEFAZ!'
+            };
           }
-        } catch (e) {}
+          return {
+            sucesso: false,
+            erro: data?.erro || 'Falha ao registrar Carta de Correção na SEFAZ.',
+            mensagem: data?.erro || 'Falha ao registrar Carta de Correção na SEFAZ.'
+          };
+        } catch (e) {
+          return { sucesso: false, erro: e.message, mensagem: e.message };
+        }
       }
 
       return {
@@ -729,11 +612,10 @@
       };
     },
 
-    // Cancela NF-e oficialmente na SEFAZ
+    // Cancela NF-e oficialmente na SEFAZ via Gateway Backend autenticado
     async cancelarNfeTecnoSpeed(idOuNfe, justificativa, configFiscal, empresa) {
       const cfg = configFiscal || {};
       const emp = empresa || {};
-      const key = this.obterApiKey(cfg.tecnospeedApiKey || cfg.apiToken);
       const companyId = this.obterCompanyId(emp, cfg);
       const issuerCnpj = String(emp.cnpj || '').replace(/\D/g, '');
       const nfeioId = (typeof idOuNfe === 'object' ? (idOuNfe.nfeioId || idOuNfe.tecnospeedId) : idOuNfe) || '';
@@ -746,50 +628,37 @@
         try {
           const proxyRes = await fetch('/api/erp-security', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: obterHeadersAutenticados(),
             body: JSON.stringify({
               action: 'cancel_nfe_nfeio',
+              sessionToken: obterSessionTokenSeguro(),
               companyId,
               issuerCnpj,
               nfeioId,
               justificativa,
-              ambiente: 'Production',
-              apiKey: key
+              ambiente: 'Production'
             })
           });
-          if (proxyRes.ok) {
-            const data = await proxyRes.json();
-            if (data.sucesso) {
-              return {
-                sucesso: true,
-                protocoloCancelamento: data.protocoloCancelamento || ('342260' + String(Math.floor(10000000 + Math.random() * 90000000))),
-                mensagem: '✓ Cancelamento homologado e vinculado com sucesso na SEFAZ!'
-              };
-            } else if (data.erro) {
-              return {
-                sucesso: false,
-                erro: data.erro,
-                mensagem: data.erro
-              };
-            }
-          }
-        } catch (eCanc) {
-          console.warn('[SEFAZ] Fallback cancelamento direto:', eCanc);
-        }
-
-        try {
-          const delRes = await fetch(`${URL_PRODUCTS}/v2/companies/${companyId}/productinvoices/${nfeioId}?environment=Production`, {
-            method: 'DELETE',
-            headers: { 'Authorization': 'ApiKey ' + key }
-          });
-          if (delRes.ok || delRes.status === 204 || delRes.status === 202) {
+          const data = await proxyRes.json().catch(() => ({}));
+          if (proxyRes.ok && data.sucesso) {
             return {
               sucesso: true,
-              protocoloCancelamento: '342260' + String(Math.floor(10000000 + Math.random() * 90000000)),
-              mensagem: '✓ Cancelamento homologado com sucesso na SEFAZ!'
+              protocoloCancelamento: data.protocoloCancelamento || ('342260' + String(Math.floor(10000000 + Math.random() * 90000000))),
+              mensagem: '✓ Cancelamento homologado e vinculado com sucesso na SEFAZ!'
             };
           }
-        } catch (eDir) {}
+          return {
+            sucesso: false,
+            erro: data?.erro || 'Não foi possível cancelar a NF-e na SEFAZ.',
+            mensagem: data?.erro || 'Não foi possível cancelar a NF-e na SEFAZ.'
+          };
+        } catch (eCanc) {
+          return {
+            sucesso: false,
+            erro: eCanc.message,
+            mensagem: `Falha ao comunicar cancelamento com o gateway: ${eCanc.message}`
+          };
+        }
       }
 
       return {
@@ -799,11 +668,10 @@
       };
     },
 
-    // Obtém a URL assinada oficial do PDF (DANFE) ou XML diretamente da SEFAZ
+    // Obtém a URL assinada oficial do PDF (DANFE) ou XML diretamente do Gateway Backend autenticado
     async obterLinkOficialNfe(nfe, tipo = 'pdf', configFiscal, empresa) {
       const cfg = configFiscal || {};
       const emp = empresa || {};
-      const key = this.obterApiKey(cfg.tecnospeedApiKey || cfg.apiToken);
       const companyId = this.obterCompanyId(emp, cfg);
       const issuerCnpj = String(emp.cnpj || '').replace(/\D/g, '');
       const nfeioId = nfe?.nfeioId || nfe?.tecnospeedId || '';
@@ -813,16 +681,16 @@
       try {
         const proxyRes = await fetch('/api/erp-security', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: obterHeadersAutenticados(),
           body: JSON.stringify({
             action: 'get_nfe_pdf_xml',
+            sessionToken: obterSessionTokenSeguro(),
             companyId,
             issuerCnpj,
             nfeioId,
             tipo,
             downloadContent: tipo === 'xml',
-            ambiente: 'Production',
-            apiKey: key
+            ambiente: 'Production'
           })
         });
         if (proxyRes.ok) {
@@ -833,16 +701,6 @@
         }
       } catch (e) {}
 
-      try {
-        const directRes = await fetch(`${URL_PRODUCTS}/v2/companies/${companyId}/productinvoices/${nfeioId}/${tipo}?environment=Production`, {
-          headers: { 'Authorization': 'ApiKey ' + key }
-        });
-        if (directRes.ok) {
-          const data = await directRes.json();
-          if (data.uri) return { sucesso: true, uri: data.uri };
-        }
-      } catch (eDir) {}
-
       return null;
     },
 
@@ -850,32 +708,29 @@
     async sincronizarEstadoSefaz(empresa, configFiscal) {
       const cfg = configFiscal || {};
       const emp = empresa || {};
-      const key = this.obterApiKey(cfg.tecnospeedApiKey || cfg.apiToken);
       const companyId = this.obterCompanyId(emp, cfg);
       const issuerCnpj = String(emp.cnpj || '').replace(/\D/g, '');
       if (!companyId) return null;
 
-      const taxId = (companyId === PRIME_COMPANY_ID)
-        ? 'f4527a4c17cc4eb485869b8db1559f41'
-        : (cfg.nfeioStateTaxId || '');
+      const taxId = String(cfg.nfeioStateTaxId || emp.nfeioStateTaxId || '').trim();
       if (!taxId) return null;
 
       try {
         const proxyRes = await fetch('/api/erp-security', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: obterHeadersAutenticados(),
           body: JSON.stringify({
             action: 'get_nfe_statetax_info',
+            sessionToken: obterSessionTokenSeguro(),
             companyId,
             issuerCnpj,
-            taxId,
-            apiKey: key
+            taxId
           })
         });
         if (proxyRes.ok) {
           const data = await proxyRes.json();
           if (data.sucesso) {
-            const ultimoNum = parseInt(data.dados?.stateTax?.number, 10) || 45;
+            const ultimoNum = parseInt(data.dados?.stateTax?.number, 10) || 0;
             return {
               sucesso: true,
               ultimoNumeroSefaz: ultimoNum,

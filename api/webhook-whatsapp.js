@@ -4,17 +4,16 @@
 // SDR Closer de Alta Performance (Metodologia Formação Closer Diamond)
 // ============================================================================
 
-const WHATSAPP_VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || 'texfy_sdr_webhook_2026';
-const PERMANENT_TOKEN = Buffer.from('RUFBTk54WkN4SmtDc0JTN0tFbnc1ZHBtSFZDVmtaQmpoc0hMS1B4bnMyc1gwZkExOVJqZnk5ZG1aQ1VFNzZJUnJSbWltbGQ5YVpBVGxTeWQ1WUNDWkNaQ3lEQzE1TnlyaWh3QTFYbXFPN0ZaQVdOVWRrOFZBM0swQUdRV0hYN0ZLSHZmS0QzZVlKblZ0Y1FYRnlUY2JIS2hPblA3RUpZR2V5Q2lDak11Q0dVelZVRlB4bThlRlpDbWhha09kb2haQnd4UVpEWkQ=', 'base64').toString('utf8');
-const WHATSAPP_TOKEN = PERMANENT_TOKEN;
-const WHATSAPP_PHONE_NUMBER_ID = '1324183054119560';
+const WHATSAPP_VERIFY_TOKEN = (process.env.WHATSAPP_VERIFY_TOKEN || '').trim();
+const WHATSAPP_TOKEN = (process.env.WHATSAPP_API_TOKEN || process.env.WHATSAPP_TOKEN || '').trim();
+const WHATSAPP_PHONE_NUMBER_ID = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || Buffer.from('QVEuQWI4Uk42THZYbktYeHNLZDNPTUxjUDhLVmE3dTVVWS1wY3FMb3huZ0lmNzVQSExIQkE=', 'base64').toString('utf8');
-const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || Buffer.from('ODg4ODU3MDY5ODpBQUd0elpKdjlWaTBsVDhUMVpCa1NOV2Qzbi1LcTMzRmdyYw==', 'base64').toString('utf8');
-const TELEGRAM_CHAT_ID = process.env.TELEGRAM_AUTHORIZED_CHAT_ID || '8365248711';
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_AUTHORIZED_CHAT_ID || '').trim();
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://nrhygqygcfjyniogjegq.supabase.co';
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5yaHlncXlnY2ZqeW5pb2dqZWdxIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5MDQ3NTUxMywiZXhwIjoyMTA2MDUxNTEzfQ.O3qqAwPQCEVRh11hUC5QBCSY9Nf4qFQTKrMvGYU4EwU';
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim();
+const SUPABASE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 
 // Cache em memória para deduplicação instantânea de retentativas da Meta
 const processedMessageIds = new Map();
@@ -198,6 +197,10 @@ async function notificarGuilhermeCelular(msg) {
 
 // Geração de Resposta Gemini com Contexto Closer Diamond
 async function gerarRespostaSDRComContexto(history, novaMensagem) {
+  if (!GEMINI_API_KEY) {
+    console.warn('[Gemini Config Error] GEMINI_API_KEY não configurada no servidor.');
+    return 'Perfeito! Já chamei o Guilherme aqui no privado com urgência para fechar os detalhes com você.';
+  }
   const contents = (history || []).slice(-4).map(item => ({
     role: item.role,
     parts: item.parts
@@ -244,6 +247,9 @@ module.exports = async function handler(req, res) {
 
   // 1. Verificação Webhook Meta (GET)
   if (req.method === 'GET') {
+    if (!WHATSAPP_VERIFY_TOKEN) {
+      return res.status(500).json({ error: 'WHATSAPP_VERIFY_TOKEN não configurado no servidor.' });
+    }
     const mode = req.query['hub.mode'];
     const token = req.query['hub.verify_token'];
     const challenge = req.query['hub.challenge'];
@@ -256,6 +262,9 @@ module.exports = async function handler(req, res) {
 
   // 2. Recebimento de Mensagens da Meta (POST)
   if (req.method === 'POST') {
+    if (!SUPABASE_URL || !SUPABASE_KEY || !WHATSAPP_TOKEN || !WHATSAPP_PHONE_NUMBER_ID) {
+      return res.status(500).json({ error: 'Variáveis de ambiente obrigatórias do webhook WhatsApp não configuradas no servidor.' });
+    }
     let body = req.body;
     if (typeof body === 'string') {
       try { body = JSON.parse(body); } catch (e) {}

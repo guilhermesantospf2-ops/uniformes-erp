@@ -89,102 +89,8 @@
  * Remove compras, lançamentos no livro caixa, movimentações no histórico e zera o saldo do estoque.
  */
   function limparEntradaTeste100kgEstoque(bancoAlvo) {
-    const alvo = bancoAlvo || db;
-    if (!alvo || typeof alvo !== 'object') return false;
-
-    let modificou = false;
-
-    // 1. Zera saldo do item Malha Piquet PA Azul Marinho e remove lotes criados no teste
-    if (Array.isArray(alvo.estoque)) {
-      alvo.estoque.forEach(e => {
-        const desc = (e.descricao || '').toLowerCase();
-        const cod = (e.codigo || '').toLowerCase();
-        if (cod === 'mal-piq-azul' || cod === 'ins-mal-piq-azul' || (desc.includes('piquet') && desc.includes('azul'))) {
-          if (Number(e.saldoAtual) !== 0) {
-            e.saldoAtual = 0;
-            modificou = true;
-          }
-        }
-      });
-      const antesEst = alvo.estoque.length;
-      alvo.estoque = alvo.estoque.filter(e => {
-        const desc = (e.descricao || '');
-        const nf = (e.notaFiscal || '');
-        return !desc.includes('8924') && !nf.includes('8924');
-      });
-      if (alvo.estoque.length !== antesEst) modificou = true;
-    }
-
-    // 2. Remove compra de 100kg / R$ 4.850 / Malharia Textil Sul / NF-8924
-    if (Array.isArray(alvo.compras)) {
-      const antesComp = alvo.compras.length;
-      alvo.compras = alvo.compras.filter(c => {
-        const itens = (c.itens || '').toLowerCase();
-        const forn = (c.fornecedor || '').toLowerCase();
-        const nf = (c.nfe || '').toLowerCase();
-        const val = Number(c.valorTotal) || 0;
-        const ehTeste = nf.includes('8924') ||
-          itens.includes('8924') ||
-          forn.includes('textil sul') ||
-          forn.includes('têxtil sul') ||
-          (val === 4850 && itens.includes('piquet'));
-        return !ehTeste;
-      });
-      if (alvo.compras.length !== antesComp) modificou = true;
-    }
-
-    // 3. Remove saída do livro caixa de R$ 4.850 / Textil Sul / NF-8924
-    if (Array.isArray(alvo.lancamentosFinanceiros)) {
-      const antesLanc = alvo.lancamentosFinanceiros.length;
-      alvo.lancamentosFinanceiros = alvo.lancamentosFinanceiros.filter(l => {
-        const desc = (l.descricao || '').toLowerCase();
-        const cli = (l.cliente || l.favorecido || '').toLowerCase();
-        const val = Number(l.valor) || 0;
-        const ehTeste = desc.includes('8924') ||
-          cli.includes('textil sul') ||
-          cli.includes('têxtil sul') ||
-          (val === 4850 && desc.includes('piquet'));
-        return !ehTeste;
-      });
-      if (alvo.lancamentosFinanceiros.length !== antesLanc) modificou = true;
-    }
-
-    // 4. Remove movimentação do histórico de estoque
-    if (Array.isArray(alvo.historicoEstoque)) {
-      const antesHist = alvo.historicoEstoque.length;
-      alvo.historicoEstoque = alvo.historicoEstoque.filter(h => {
-        const mot = (h.motivo || '').toLowerCase();
-        const obs = (h.observacoes || '').toLowerCase();
-        const forn = (h.fornecedor || '').toLowerCase();
-        const desc = (h.itemDescricao || '').toLowerCase();
-        const qtd = Number(h.quantidade) || 0;
-        const ehTeste = mot.includes('8924') ||
-          obs.includes('8924') ||
-          forn.includes('textil sul') ||
-          forn.includes('têxtil sul') ||
-          (qtd === 100 && desc.includes('piquet'));
-        return !ehTeste;
-      });
-      if (alvo.historicoEstoque.length !== antesHist) modificou = true;
-    }
-
-    // 5. Remove do Contas a Pagar se houver registro da Textil Sul / 4850 / 8924
-    if (Array.isArray(alvo.despesasFixas)) {
-      const antesDesp = alvo.despesasFixas.length;
-      alvo.despesasFixas = alvo.despesasFixas.filter(d => {
-        const desc = (d.descricao || '').toLowerCase();
-        const forn = (d.fornecedorFavorecido || '').toLowerCase();
-        const val = Number(d.valor || d.valorReal) || 0;
-        const ehTeste = desc.includes('8924') ||
-          forn.includes('textil sul') ||
-          forn.includes('têxtil sul') ||
-          (val === 4850 && desc.includes('piquet'));
-        return !ehTeste;
-      });
-      if (alvo.despesasFixas.length !== antesDesp) modificou = true;
-    }
-
-    return modificou;
+    // Desativado (Fase 1): nunca apagar ou zerar estoque/compras/financeiro automaticamente no boot ou render.
+    return false;
   }
 
   function migrarOuPreservarBanco(bancoExistente, templatePadrao) {
@@ -211,9 +117,6 @@
         banco[col] = [];
       }
     });
-
-    // Higieniza exclusivamente a entrada de teste de 100kg de estoque, preservando 100% dos pedidos do cliente
-    limparEntradaTeste100kgEstoque(banco);
 
     // 2. Catálogos e Tabelas Base (Não sobrescreve se o cliente já possui)
     if (!Array.isArray(banco.produtosBase) || banco.produtosBase.length === 0) {
@@ -418,63 +321,8 @@
    * com dízimas periódicas (ex: 669 / 17 = 39,3529... truncado para 39,35) comam centavos na base salva.
    */
   function autoCorrigirDizimasPedidos(banco) {
-    if (!banco || !Array.isArray(banco.pedidos)) return false;
-    let alterou = false;
-
-    banco.pedidos.forEach(p => {
-      let totalCorreto = 0;
-      if (Array.isArray(p.itens) && p.itens.length > 0) {
-        p.itens.forEach(it => {
-          let somaItem = 0;
-          if (it.grade && typeof it.grade === 'object') {
-            Object.keys(it.grade).forEach(k => {
-              if (k === 'total') return;
-              const q = parseInt(it.grade[k], 10) || 0;
-              if (q > 0) {
-                const pTam = (it.precosPorTamanho && it.precosPorTamanho[k] != null && !isNaN(it.precosPorTamanho[k]))
-                  ? parseFloat(it.precosPorTamanho[k])
-                  : (parseFloat(it.precoVendaUnitario || it.precoUnitarioVenda) || 0);
-                somaItem += (q * pTam);
-              }
-            });
-          }
-          if (somaItem > 0) {
-            if (Math.abs(somaItem - (it.valorTotalVenda || 0)) > 0.009) {
-              it.valorTotalVenda = somaItem;
-              it.valorSubtotal = somaItem;
-              alterou = true;
-            }
-            totalCorreto += somaItem;
-          } else {
-            totalCorreto += (Number(it.valorTotalVenda) || ((Number(it.precoVendaUnitario || it.precoUnitarioVenda) || 0) * (it.grade?.total || 1)));
-          }
-        });
-      } else if (p.grade && typeof p.grade === 'object') {
-        let somaGrade = 0;
-        Object.keys(p.grade).forEach(k => {
-          if (k === 'total') return;
-          const q = parseInt(p.grade[k], 10) || 0;
-          if (q > 0) {
-            const pTam = (p.precosPorTamanho && p.precosPorTamanho[k] != null && !isNaN(p.precosPorTamanho[k]))
-              ? parseFloat(p.precosPorTamanho[k])
-              : (parseFloat(p.precoVendaUnitario || p.precoUnitarioVenda) || 0);
-            somaGrade += (q * pTam);
-          }
-        });
-        if (somaGrade > 0) totalCorreto = somaGrade;
-      }
-
-      if (totalCorreto > 0 && Math.abs(totalCorreto - (p.valorTotalVenda || 0)) > 0.009) {
-        console.log(`[AutoRepair Dízimas] Corrigindo pedido #${p.numero || p.id}: de R$ ${p.valorTotalVenda} para R$ ${totalCorreto.toFixed(2)}`);
-        p.valorTotalVenda = totalCorreto;
-        p.valorTotal = totalCorreto;
-        const sinal = Number(p.valorSinalPago) || 0;
-        p.saldoPendente = Math.max(0, totalCorreto - sinal);
-        alterou = true;
-      }
-    });
-
-    return alterou;
+    // Desativado no boot (Fase 1): preserva valorTotalVenda, saldoPendente e descontos manuais dos pedidos.
+    return false;
   }
 
   // Inicialização Local Segura (Sem reset destrutivo)
@@ -533,31 +381,7 @@
       if (typeof db.configFiscal.cfopEstadualPadrao === 'undefined') db.configFiscal.cfopEstadualPadrao = '5101';
       if (typeof db.configFiscal.cfopInterestadualPadrao === 'undefined') db.configFiscal.cfopInterestadualPadrao = '6101';
       if (typeof db.configFiscal.csosnPadrao === 'undefined') db.configFiscal.csosnPadrao = '102';
-      const isPrimeInit = String(db.empresa?.cnpj || '').replace(/\D/g, '') === '59441843000176';
-      if (typeof db.configFiscal.emailContador === 'undefined') db.configFiscal.emailContador = isPrimeInit ? 'comercial@pacificwave.com.br' : (db.empresa?.email || '');
-      if (isPrimeInit) {
-        if (!db.configFiscal.nfeioCompanyId) db.configFiscal.nfeioCompanyId = 'b8ac27d9851944a8baa5ad0c134d08f9';
-        if (!db.configFiscal.certificadoA1) {
-          db.configFiscal.certificadoA1 = {
-            instalado: true,
-            nomeArquivo: 'PACIFIC WAVE COMPANY LTDA_59441843000176certificado.pfx',
-            validade: '23/03/2027',
-            emissor: 'RFB e-CNPJ A1 / ICP-Brasil',
-            senhaSalva: true,
-            senha: 'nino230601',
-            dataUpload: new Date().toISOString()
-          };
-        } else if (!db.configFiscal.certificadoA1.senha) {
-          db.configFiscal.certificadoA1.senha = 'nino230601';
-          db.configFiscal.certificadoA1.senhaSalva = true;
-        }
-      } else {
-        if (db.configFiscal.nfeioCompanyId === 'b8ac27d9851944a8baa5ad0c134d08f9') db.configFiscal.nfeioCompanyId = '';
-        if (db.configFiscal.certificadoA1?.nomeArquivo && String(db.configFiscal.certificadoA1.nomeArquivo).includes('59441843000176')) {
-          db.configFiscal.certificadoA1 = null;
-        }
-      }
-      autoCorrigirDizimasPedidos(db);
+      if (typeof db.configFiscal.emailContador === 'undefined') db.configFiscal.emailContador = db.empresa?.email || '';
     }
   }
 
@@ -737,28 +561,12 @@
               p.quantidadeTotal = somaTotalItens;
             }
           }
-
-          // Correção e cura específica para o Pedido 102 (Cristiano Coimbra)
-          const isPed102 = String(p.numero) === '102' || (p.clienteNome && p.clienteNome.toLowerCase().includes('cristiano'));
-          if (isPed102) {
-            p.grade = (gradeConsolidadaCalculada && gradeConsolidadaCalculada.total > 0) ? gradeConsolidadaCalculada : { g: 2, xg: 8, total: 10 };
-            p.quantidadeTotal = p.grade.total || 10;
-            p.jogadores = [];
-            p.tipoPedidoModalidade = 'padrao';
-          }
-          if (String(p.numero) === '104') {
-            p.quantidadeTotal = (p.grade && p.grade.total) ? p.grade.total : (somaTotalItens || 36);
-          }
         }
       });
     }
     if (Array.isArray(banco.ordensServico)) {
       banco.ordensServico.forEach(os => {
         if (!os) return;
-        if (String(os.pedidoNumero) === '102' || (os.cliente && os.cliente.toLowerCase().includes('cristiano'))) {
-          os.jogadores = [];
-          os.tipoPedidoModalidade = 'padrao';
-        }
         const ped = mapaPedidos[String(os.pedidoNumero)];
         if (ped && (!os.mockupUrl || os.mockupUrl === '__REF_MOCKUP_PEDIDO__')) {
           os.mockupUrl = ped.mockupUrl;
@@ -836,6 +644,21 @@
   }
 
   db = descompactarBancoEmMemoria(db);
+
+  function registrarExclusaoDb(...ids) {
+    if (!db || typeof db !== 'object') return;
+    if (!Array.isArray(db.registrosExcluidosIds)) db.registrosExcluidosIds = [];
+    ids.flat().forEach(id => {
+      if (id === null || id === undefined) return;
+      const s = String(id).trim();
+      if (s && !db.registrosExcluidosIds.includes(s)) {
+        db.registrosExcluidosIds.push(s);
+      }
+    });
+    if (db.registrosExcluidosIds.length > 1000) {
+      db.registrosExcluidosIds = db.registrosExcluidosIds.slice(-1000);
+    }
+  }
 
   function salvarEstado(forcarImediato = false) {
     descompactarBancoEmMemoria(db);
@@ -1416,7 +1239,6 @@
           // Auto-reparo imediato: se houver pedidos que não tinham lançamento financeiro, gera agora!
           sincronizarPedidosComFinanceiro(db);
           reconciliarNotasFiscaisComSefaz(db);
-          autoCorrigirDizimasPedidos(db);
           salvarEstado(true);
           atualizarBadges();
         }
@@ -2148,18 +1970,8 @@
         const data = await resp.json();
 
         if (data && data.sucesso) {
-          const inpSenha = gatekeeper.querySelector('#gateLoginSenha');
-          if (inpSenha) {
-            inpSenha.value = 'Texfy@2026';
-            inpSenha.type = 'text';
-            const btnToggleL = gatekeeper.querySelector('#btnToggleSenhaGateLogin');
-            if (btnToggleL) btnToggleL.textContent = '🔒';
-          }
-
           mostrarAlertaGate(
-            `🔑 <strong>Acesso de Emergência Ativado com Sucesso!</strong><br>
-            Sua conta foi liberada com a senha provisória oficial: <strong>Texfy@2026</strong>.<br>
-            O campo de senha foi preenchido automaticamente acima. Clique no botão azul <strong>"Acessar Meu Painel Industrial"</strong> para entrar e criar sua nova senha pessoal imediatamente.`,
+            `🔑 ${data.mensagem || 'Solicitação registrada. Verifique as instruções enviadas pelo suporte oficial.'}`,
             'info',
             `<div style="margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap;">
               <a href="https://wa.me/5544999856245?text=Ola%2C%20sou%20cliente%20Texfy%20ERP%20(${encodeURIComponent(email)})%20e%20solicitei%20recuperacao%20de%20senha" target="_blank" class="btn btn-sm" style="background: #25D366; color: #fff; font-weight: 700; text-decoration: none; padding: 6px 12px; border-radius: 6px; font-size: 11.5px; display: inline-flex; align-items: center; gap: 4px;">
@@ -2169,11 +1981,11 @@
           );
         } else {
           mostrarAlertaGate(
-            `⚠️ ${data?.erro || 'Não foi possível redefinir no momento.'}`,
+            `🔒 ${data?.erro || 'A redefinição automática foi desativada por segurança. Solicite uma senha provisória exclusiva ao suporte oficial.'}`,
             'error',
             `<div style="margin-top: 8px;">
-              <a href="https://wa.me/5544999856245?text=Ola%2C%20sou%20cliente%20Texfy%20ERP%20(${encodeURIComponent(email)})%20e%20preciso%20de%20ajuda%20para%20recuperar%20meu%20acesso" target="_blank" style="color: #0284c7; font-weight: 700; text-decoration: underline; font-size: 12px;">
-                Falar com o Suporte Direto no WhatsApp &rarr;
+              <a href="https://wa.me/5544999856245?text=Ola%2C%20sou%20cliente%20Texfy%20ERP%20(${encodeURIComponent(email)})%20e%20preciso%20de%20uma%20senha%20provisoria%20para%20recuperar%20meu%20acesso" target="_blank" style="color: #0284c7; font-weight: 700; text-decoration: underline; font-size: 12px;">
+                Solicitar Senha Provisória no WhatsApp Oficial &rarr;
               </a>
             </div>`
           );
@@ -6428,6 +6240,7 @@
       p.valorSinalPago = novoTotalPago;
       p.saldoPendente = novoSaldoPendente;
       p.sinalPago = novoTotalPago > 0;
+      p.ultimaModificacaoMs = Date.now();
       if (quitou) {
         p.condicaoPagamento = '100% Quitado';
       }
@@ -6487,7 +6300,8 @@
         cliente: p.clienteNome,
         valor: valor,
         formaPagamento: formaPag,
-        categoria: "Vendas de Uniformes"
+        categoria: "Vendas de Uniformes",
+        ultimaModificacaoMs: Date.now()
       });
 
       salvarEstado(true);
@@ -7216,6 +7030,7 @@
     p.dataCancelamentoFormatada = new Date().toLocaleString('pt-BR');
     p.motivoCancelamento = motivo;
     p.observacoesCancelamento = observacoes;
+    p.ultimaModificacaoMs = Date.now();
 
     // Registra no histórico de pagamentos e eventos
     p.historicoPagamentos = p.historicoPagamentos || [];
@@ -7234,6 +7049,7 @@
         os.status = 'Cancelada';
         os.etapaAtual = 'Cancelada';
         os.motivoCancelamento = motivo;
+        os.ultimaModificacaoMs = Date.now();
       }
     }
 
@@ -7276,6 +7092,7 @@
     p.dataReativacaoFormatada = new Date().toLocaleString('pt-BR');
     p.motivoCancelamento = null;
     p.observacoesCancelamento = null;
+    p.ultimaModificacaoMs = Date.now();
 
     p.historicoPagamentos = p.historicoPagamentos || [];
     p.historicoPagamentos.push({
@@ -7291,6 +7108,7 @@
     if (os && os.status === 'Cancelada') {
       os.status = 'Em Producao';
       os.etapaAtual = p.etapaProducao;
+      os.ultimaModificacaoMs = Date.now();
     }
 
     salvarEstado();
@@ -7875,6 +7693,17 @@
   /* ==========================================================================
      GERAR LINK DE PREENCHIMENTO EXCLUSIVO DO CLIENTE (PORTAL SELF-SERVICE)
      ========================================================================== */
+  function gerarCodigoValidacaoPedido() {
+    try {
+      if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(8);
+        window.crypto.getRandomValues(bytes);
+        return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+      }
+    } catch (e) {}
+    return ('VAL' + Math.random().toString(36).slice(2) + Date.now().toString(36)).toUpperCase().slice(0, 16);
+  }
+
   function abrirModalGerarLinkCliente() {
     if (!modalContainer) return;
     fecharTodosModais();
@@ -8049,6 +7878,7 @@
       // Próximo número sequencial do pedido
       const proxNum = Math.max(100, ...(db.pedidos || []).map(p => parseInt(p.numero, 10) || 0)) + 1;
       const pedId = `PED-${proxNum}`;
+      const codigoValidacaoLink = gerarCodigoValidacaoPedido();
 
       const novoPed = {
         id: pedId,
@@ -8076,6 +7906,7 @@
         sinalPago: false,
         margemLucroPercentual: 0,
         origemEntrada: 'link_cliente',
+        codigoValidacao: codigoValidacaoLink,
         linkGeradoEm: new Date().toISOString()
       };
 
@@ -8090,7 +7921,7 @@
         baseUrl = loc.origin.replace(/\/+$/, '');
       }
       const tIdAtivo = (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterTenantId === 'function') ? window.ERP_CLOUD.obterTenantId() : '';
-      const linkFinal = `${baseUrl}/cliente?pedidoId=${pedId}&cliente=${encodeURIComponent(nomeFinal)}&tipo=${modalidade}&tel=${encodeURIComponent(emp.telefone || '')}${tIdAtivo ? `&t=${encodeURIComponent(tIdAtivo)}` : ''}`;
+      const linkFinal = `${baseUrl}/cliente?pedidoId=${pedId}&cliente=${encodeURIComponent(nomeFinal)}&tipo=${modalidade}&tel=${encodeURIComponent(emp.telefone || '')}${tIdAtivo ? `&t=${encodeURIComponent(tIdAtivo)}` : ''}&code=${encodeURIComponent(codigoValidacaoLink)}`;
 
       // Monta texto formatado do WhatsApp
       const saudacao = (new Date().getHours() < 12) ? 'Bom dia' : (new Date().getHours() < 18) ? 'Boa tarde' : 'Boa noite';
@@ -12829,6 +12660,15 @@
       const cliSel = document.getElementById('orcClienteSelect');
       const nomeCli = cliSel ? cliSel.options[cliSel.selectedIndex]?.text.split('•')[0].trim() : 'Time';
       const numPed = isEdicao ? orcamentoExistente.numero : 'NOVO';
+      let codValTime = '';
+      if (isEdicao && orcamentoExistente) {
+        if (!orcamentoExistente.codigoValidacao) {
+          orcamentoExistente.codigoValidacao = gerarCodigoValidacaoPedido();
+          orcamentoExistente.ultimaModificacaoMs = Date.now();
+          salvarEstado(true);
+        }
+        codValTime = orcamentoExistente.codigoValidacao;
+      }
       const tenantId = (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterTenantId === 'function') ? window.ERP_CLOUD.obterTenantId() : 'texfy';
       const empConfig = (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterEmpresaConfig === 'function') ? window.ERP_CLOUD.obterEmpresaConfig() : {};
       const zapFabrica = empConfig.telefone || '11987654321';
@@ -12838,7 +12678,7 @@
       if (loc && loc.origin && loc.origin !== 'null' && loc.protocol && loc.protocol.startsWith('http') && !loc.hostname.includes('localhost') && !loc.hostname.includes('127.0.0.1')) {
         baseUrl = loc.origin.replace(/\/+$/, '');
       }
-      const linkPublico = `${baseUrl}/cliente?pedidoId=${numPed}&cliente=${encodeURIComponent(nomeCli)}&tipo=time&tel=${encodeURIComponent(zapFabrica)}&t=${tenantId}`;
+      const linkPublico = `${baseUrl}/cliente?pedidoId=${numPed}&cliente=${encodeURIComponent(nomeCli)}&tipo=time&tel=${encodeURIComponent(zapFabrica)}&t=${tenantId}${codValTime ? `&code=${encodeURIComponent(codValTime)}` : ''}`;
 
       const msgZap = `⚽ *Olá, ${nomeCli}!*\n\nPara garantir que o uniforme do seu time saia perfeito e sem nenhum erro de digitação, acesse o link oficial abaixo para preencher a relação dos atletas (nomes, números e tamanhos):\n\n👉 ${linkPublico}\n\nAssim que você confirmar, a lista entra automaticamente na nossa linha de corte e estampa!`;
 
@@ -12945,6 +12785,7 @@
         const jaPago = Number(orcamentoExistente.valorSinalPago) || 0;
         orcamentoExistente.saldoPendente = Math.max(0, dadosOrcamento.valorTotal - jaPago);
         orcamentoExistente.dataAtualizacao = new Date().toISOString().split('T')[0];
+        orcamentoExistente.ultimaModificacaoMs = Date.now();
 
         const eraPedidoOficial = (orcamentoExistente.status !== 'Orcamento');
         const deveReenviarQuarentena = eraPedidoOficial && (document.getElementById('chkReenviarQuarentenaEdicao')?.checked === true);
@@ -12956,7 +12797,7 @@
           orcamentoExistente.dataQuarentenaReentrada = new Date().toISOString();
           orcamentoExistente.motivoQuarentena = 'Pedido reeditado após emissão. Requer nova conferência técnica e aprovação dos 5 pontos na Quarentena.';
 
-          const os = (db.ordensServico || []).find(o => o.pedidoId === orcamentoExistente.id || (o.pedidoNumero != null && o.pedidoNumero.toString() === orcamentoExistente.numero.toString()));
+          const os = (db.ordensServico || []).find(o => !o.subOs && (o.pedidoId === orcamentoExistente.id || (o.pedidoNumero != null && o.pedidoNumero.toString() === orcamentoExistente.numero.toString())));
           if (os) {
             os.status = 'Quarentena';
             os.etapaAtual = 'Quarentena';
@@ -12964,6 +12805,7 @@
             os.quantidadeTotal = orcamentoExistente.grade?.total || orcamentoExistente.quantidadeTotal;
             os.itens = orcamentoExistente.itens;
             os.desmembrada = false;
+            os.ultimaModificacaoMs = Date.now();
           }
         } else if (eraPedidoOficial) {
           const os = (db.ordensServico || []).find(o => !o.subOs && (o.pedidoId === orcamentoExistente.id || (o.pedidoNumero != null && o.pedidoNumero.toString() === orcamentoExistente.numero.toString())));
@@ -12971,6 +12813,7 @@
             os.grade = orcamentoExistente.grade;
             os.quantidadeTotal = orcamentoExistente.grade?.total || orcamentoExistente.quantidadeTotal;
             os.itens = orcamentoExistente.itens;
+            os.ultimaModificacaoMs = Date.now();
           }
         }
 
@@ -13041,6 +12884,7 @@
           orcamentoExistente.mockupUrl = itensOrcamento[0].mockupUrl;
         }
         orcamentoExistente.dataAtualizacao = new Date().toISOString().split('T')[0];
+        orcamentoExistente.ultimaModificacaoMs = Date.now();
 
         salvarEstado();
         atualizarBadges();
@@ -13132,6 +12976,7 @@
     const novoRegistro = {
       id: novoId,
       numero: novoNum,
+      ultimaModificacaoMs: Date.now(),
       tipoRegistro: tipoRegistro,
       dataCriacao: new Date().toISOString().split('T')[0],
       clienteId: dados.cliente ? dados.cliente.id : '',
@@ -13185,7 +13030,7 @@
       dataMetaInterna: tipoRegistro === 'Orcamento' ? null : dados.dataMetaInterna,
       dtfLarguraRolo: dados.dtfLarguraRolo,
       notaFiscalEmitida: false,
-      vendedorResponsavel: 'Marcos Paulo'
+      vendedorResponsavel: dados.vendedorNome || (window.ERP_CLOUD?.obterUsuarioLogado?.()?.user_metadata?.full_name) || ''
     };
 
     db.pedidos.unshift(novoRegistro);
@@ -14421,19 +14266,24 @@
         condicaoComercialTexto = `Sem Entrada • ${parcelasSaldoQtd}x via ${formaPagamentoSaldo} (${formatarMoeda(saldoRestante)})`;
       }
 
-      // Cria ou atualiza pedido oficial
-      const pedidoOficial = {
+      // Cria ou atualiza pedido oficial preservando todos os campos existentes (transporte, NF-e, envio, vendedor/comissão, quarentena, etc.)
+      const idxExistente = db.pedidos.findIndex(p => p.id === dadosBase.id);
+      const pedidoExistente = idxExistente >= 0 ? db.pedidos[idxExistente] : null;
+      const basePreservada = Object.assign({}, pedidoExistente || {}, dadosBase || {});
+      delete basePreservada.prod;
+
+      const pedidoOficial = Object.assign({}, basePreservada, {
         id: novoId,
         numero: novoNum,
         ultimaModificacaoMs: Date.now(),
         tipoRegistro: "Pedido",
-        dataCriacao: dadosBase.dataCriacao || new Date().toISOString().split('T')[0],
+        dataCriacao: basePreservada.dataCriacao || new Date().toISOString().split('T')[0],
         clienteId: clienteIdFinal,
         clienteNome: clienteNomeFinal,
         clienteTelefone: clienteTelFinal,
         status: jaEraOficialAvanco ? dadosBase.status : "Quarentena",
         etapaProducao: jaEraOficialAvanco ? (dadosBase.etapaProducao || dadosBase.status) : "Aguardando Aprovação Técnica",
-        quarentenaAprovada: jaEraOficialAvanco ? (dadosBase.quarentenaAprovada !== false) : false,
+        quarentenaAprovada: jaEraOficialAvanco ? (dadosBase.quarentenaAprovada !== false) : (basePreservada.quarentenaAprovada === true),
         itens: (dadosBase.itens || []).map((item, idx) => {
           const corItem = item.corTecido || item.corPrincipal || dadosBase.corPrincipal || dadosBase.corTecido || 'Azul Marinho';
           const mockItem = item.mockupUrl || (idx === 0 ? mockupDataUrl : '') || dadosBase.mockupUrl || '';
@@ -14448,22 +14298,22 @@
         produtoNome: prodNomeFinal,
         corTecido: corFinal,
         observacoesCoresDetalhes: obsCoresFinal,
-        tecidoEspecificacao: dadosBase.prod ? dadosBase.prod.tipoMalhaPadrao : "Conforme Ficha",
+        tecidoEspecificacao: dadosBase.prod ? dadosBase.prod.tipoMalhaPadrao : (basePreservada.tecidoEspecificacao || "Conforme Ficha"),
         tipoPersonalizacao: artesLista.length > 0
           ? artesLista.map(a => `${a.modeloNome ? `[${a.modeloNome.split(' ')[0]}] ` : ''}${a.local} (${a.tecnica})`).join(' + ')
-          : (dadosBase.tipoPersonalizacao || 'Estampa conforme Mockup'),
+          : (dadosBase.tipoPersonalizacao || basePreservada.tipoPersonalizacao || 'Estampa conforme Mockup'),
         costureiraId: costureiraObj.id,
         costureiraNome: costureiraObj.nome,
         mockupUrl: mockupDataUrl,
         artesAnexadas: artesLista,
         grade: gradeFinal,
-        tipoPedidoModalidade: dadosBase.tipoPedidoModalidade || 'padrao',
-        jogadores: Array.isArray(dadosBase.jogadores) ? JSON.parse(JSON.stringify(dadosBase.jogadores)) : [],
+        tipoPedidoModalidade: dadosBase.tipoPedidoModalidade || basePreservada.tipoPedidoModalidade || 'padrao',
+        jogadores: Array.isArray(dadosBase.jogadores) ? JSON.parse(JSON.stringify(dadosBase.jogadores)) : (Array.isArray(basePreservada.jogadores) ? JSON.parse(JSON.stringify(basePreservada.jogadores)) : []),
         precoUnitarioVenda: precoUnitFinal,
         valorBrutoVenda: totalVenda,
         desconto: valorDescontoFinal,
         valorDesconto: valorDescontoFinal,
-        tipoDesconto: document.getElementById('finTipoDesconto')?.value || 'valor',
+        tipoDesconto: document.getElementById('finTipoDesconto')?.value || basePreservada.tipoDesconto || 'valor',
         valorDescontoInput: parseFloat(document.getElementById('finValorDesconto')?.value) || 0,
         valorDescontoPerc: totalVenda > 0 ? ((valorDescontoFinal / totalVenda) * 100) : 0,
         valorTotalVenda: totalVendaFinal,
@@ -14521,25 +14371,25 @@
             formaPagamento: formaPagamentoEntrada,
             valor: valorEfetivoPago,
             saldoRestante: saldoRestante
-          }] : []),
-        dataPrevisaoEntrega: dadosBase.dataPrevisaoEntrega || calcularDataFuturaDiasUteis(dadosBase.prazoPedidoDias || 15),
-        dataMetaInterna: dadosBase.dataMetaInterna || calcularDataFuturaDiasUteis(dadosBase.prazoInternoDias || 10),
-        prazoPedidoDias: dadosBase.prazoPedidoDias || 15,
-        prazoInternoDias: dadosBase.prazoInternoDias || 10,
-        dtfLarguraRolo: dadosBase.dtfLarguraRolo || 58,
-        notaFiscalEmitida: jaEraOficialAvanco ? !!dadosBase.notaFiscalEmitida : false,
-        vendedorResponsavel: "Marcos Paulo"
-      };
+          }] : (Array.isArray(basePreservada.historicoPagamentos) ? basePreservada.historicoPagamentos : [])),
+        dataPrevisaoEntrega: dadosBase.dataPrevisaoEntrega || basePreservada.dataPrevisaoEntrega || calcularDataFuturaDiasUteis(dadosBase.prazoPedidoDias || 15),
+        dataMetaInterna: dadosBase.dataMetaInterna || basePreservada.dataMetaInterna || calcularDataFuturaDiasUteis(dadosBase.prazoInternoDias || 10),
+        prazoPedidoDias: dadosBase.prazoPedidoDias || basePreservada.prazoPedidoDias || 15,
+        prazoInternoDias: dadosBase.prazoInternoDias || basePreservada.prazoInternoDias || 10,
+        dtfLarguraRolo: dadosBase.dtfLarguraRolo || basePreservada.dtfLarguraRolo || 58,
+        notaFiscalEmitida: jaEraOficialAvanco ? !!dadosBase.notaFiscalEmitida : !!basePreservada.notaFiscalEmitida,
+        vendedorResponsavel: dadosBase.vendedorNome || pedidoExistente?.vendedorResponsavel || dadosBase.vendedorResponsavel || ''
+      });
 
-      // Remove orçamento antigo se estiver convertendo e adiciona pedido oficial
-      const idxExistente = db.pedidos.findIndex(p => p.id === dadosBase.id);
       if (idxExistente >= 0) {
-        db.pedidos.splice(idxExistente, 1);
+        db.pedidos[idxExistente] = pedidoOficial;
+      } else {
+        db.pedidos.unshift(pedidoOficial);
       }
-      db.pedidos.unshift(pedidoOficial);
 
-      // Baixa automática de estoque físico para modelos que utilizaram matéria-prima ou vestuário pronto
-      if (Array.isArray(pedidoOficial.itens)) {
+      // Baixa automática de estoque físico com trava de idempotência (nunca deduz em dobro ao reeditar/avançar)
+      if (!pedidoOficial.estoqueJaDeduzido && Array.isArray(pedidoOficial.itens)) {
+        let houveBaixaEstoque = false;
         pedidoOficial.itens.forEach(it => {
           if (it.utilizarEstoque && it.estoqueItemId) {
             const itemEst = (db.estoque || []).find(e => e.id === it.estoqueItemId);
@@ -14549,6 +14399,8 @@
                 if (totalPecasBaixa > 0) {
                   const saldoAnt = Number(itemEst.saldoAtual) || 0;
                   itemEst.saldoAtual = Math.max(0, saldoAnt - totalPecasBaixa);
+                  itemEst.ultimaModificacaoMs = Date.now();
+                  houveBaixaEstoque = true;
                   if (itemEst.gradeEstoque && it.grade) {
                     Object.keys(it.grade).forEach(tam => {
                       if (tam === 'total') return;
@@ -14572,7 +14424,8 @@
                     valorTotal: parseFloat((totalPecasBaixa * (Number(itemEst.custoMedioUnitario) || 0)).toFixed(2)),
                     motivo: `Atendimento Pedido Oficial #${pedidoOficial.numero} (${clienteNomeFinal})`,
                     responsavel: 'Expedição / Almoxarifado',
-                    data: new Date().toISOString()
+                    data: new Date().toISOString(),
+                    ultimaModificacaoMs: Date.now()
                   });
                 }
               } else {
@@ -14581,6 +14434,8 @@
                 if (consumoTotal > 0) {
                   const saldoAnt = Number(itemEst.saldoAtual) || 0;
                   itemEst.saldoAtual = Math.max(0, parseFloat((saldoAnt - consumoTotal).toFixed(2)));
+                  itemEst.ultimaModificacaoMs = Date.now();
+                  houveBaixaEstoque = true;
 
                   if (!Array.isArray(db.historicoEstoque)) db.historicoEstoque = [];
                   db.historicoEstoque.unshift({
@@ -14595,19 +14450,27 @@
                     valorTotal: parseFloat((consumoTotal * (Number(itemEst.custoMedioUnitario) || 0)).toFixed(2)),
                     motivo: `Corte Pedido Oficial #${pedidoOficial.numero} (${clienteNomeFinal})`,
                     responsavel: 'Mesa de Corte',
-                    data: new Date().toISOString()
+                    data: new Date().toISOString(),
+                    ultimaModificacaoMs: Date.now()
                   });
                 }
               }
             }
           }
         });
+        if (houveBaixaEstoque) {
+          pedidoOficial.estoqueJaDeduzido = true;
+        }
       }
 
-      // 5. Geração de OS Técnica com Prazos e Especificação de DTF
+      // 5. Geração/atualização de OS Técnica preservando status existentes e Sub-OS do pedido
       const temVestuarioPronto = dadosBase.itens && dadosBase.itens.some(it => it.isVestuarioPronto);
+      const idxExistenteNovaOS = (db.ordensServico || []).findIndex(o => !o.subOs && String(o.pedidoNumero) === String(pedidoOficial.numero));
+      const osExistente = idxExistenteNovaOS !== -1 ? db.ordensServico[idxExistenteNovaOS] : null;
+      const subOrdensExistentes = (db.ordensServico || []).filter(o => o.subOs && String(o.pedidoNumero) === String(pedidoOficial.numero));
+
       const novaOS = {
-        id: `OS-${Math.floor(8400 + db.ordensServico.length + 1)}`,
+        id: osExistente ? osExistente.id : `OS-${Math.floor(8400 + db.ordensServico.length + 1)}`,
         pedidoNumero: pedidoOficial.numero,
         cliente: clienteNomeFinal,
         produto: prodNomeFinal,
@@ -14620,7 +14483,7 @@
         isVestuarioPronto: temVestuarioPronto,
         tipoPedidoModalidade: pedidoOficial.tipoPedidoModalidade || dadosBase.tipoPedidoModalidade || 'padrao',
         jogadores: Array.isArray(pedidoOficial.jogadores) ? JSON.parse(JSON.stringify(pedidoOficial.jogadores)) : (Array.isArray(dadosBase.jogadores) ? JSON.parse(JSON.stringify(dadosBase.jogadores)) : []),
-        etapaAtual: "Quarentena",
+        etapaAtual: (osExistente && osExistente.etapaAtual && osExistente.etapaAtual !== 'Quarentena') ? osExistente.etapaAtual : "Quarentena",
         costureiraDesignada: costureiraObj.nome,
         costureiraId: costureiraObj.id,
         valorCosturaPeca: (dadosBase.itens && dadosBase.itens.length > 0)
@@ -14629,8 +14492,8 @@
         consumoTecido: (dadosBase.itens && dadosBase.itens.length > 0)
           ? (dadosBase.itens.reduce((acc, it) => acc + ((parseFloat(it.consumoTecido) || 0.28) * (it.grade?.total || 0)), 0) / Math.max(1, pedidoOficial.grade.total))
           : (parseFloat(dadosBase.consumoRealComPerda) || 0.28),
-        responsavelCorte: (db.empresa && db.empresa.encarregadoCortePadrao) ? db.empresa.encarregadoCortePadrao : "A Definir",
-        dataEntradaCorte: new Date().toISOString().split('T')[0],
+        responsavelCorte: osExistente?.responsavelCorte || ((db.empresa && db.empresa.encarregadoCortePadrao) ? db.empresa.encarregadoCortePadrao : "A Definir"),
+        dataEntradaCorte: osExistente?.dataEntradaCorte || new Date().toISOString().split('T')[0],
         prazoPedidoDias: pedidoOficial.prazoPedidoDias,
         prazoInternoDias: pedidoOficial.prazoInternoDias,
         dataPrevisaoEntrega: pedidoOficial.dataPrevisaoEntrega,
@@ -14648,14 +14511,16 @@
         instrucoesCostura: temVestuarioPronto
           ? `👕 DISPENSADA COSTURA: Peça pronta já confeccionada em estoque. Encaminhar para personalização (Estampa/Bordado) ou acabamento/embalagem.`
           : `Costureira responsável: ${costureiraObj.nome}.${obsCoresFinal ? ' DETALHES DE CONFECÇÃO: ' + obsCoresFinal : ' Fechamento com fio reforçado.'}`,
-        statusBordado: "Pendente",
-        statusCostura: "Pendente",
-        statusAcabamento: "Pendente"
+        statusBordado: osExistente?.statusBordado || "Pendente",
+        statusCostura: osExistente?.statusCostura || "Pendente",
+        statusAcabamento: osExistente?.statusAcabamento || "Pendente",
+        ultimaModificacaoMs: Date.now()
       };
+      const osFinal = osExistente ? Object.assign({}, osExistente, novaOS) : novaOS;
       const isRepartirNaEntrada = document.getElementById('chkRepartirModelosAvanco')?.checked && dadosBase.itens && dadosBase.itens.length > 1;
-      if (isRepartirNaEntrada) {
-        novaOS.desmembrada = true;
-        novaOS.etapaAtual = 'Repartida';
+      if (isRepartirNaEntrada && subOrdensExistentes.length === 0) {
+        osFinal.desmembrada = true;
+        osFinal.etapaAtual = (osExistente && osExistente.etapaAtual && osExistente.etapaAtual !== 'Quarentena') ? osExistente.etapaAtual : 'Repartida';
         const subOrdens = [];
         dadosBase.itens.forEach((it, idx) => {
           const letra = String.fromCharCode(65 + idx);
@@ -14670,8 +14535,8 @@
 
           const itIsVestuarioPronto = !!it.isVestuarioPronto;
           subOrdens.push({
-            id: `${novaOS.id}-${letra}`,
-            parentOsId: novaOS.id,
+            id: `${osFinal.id}-${letra}`,
+            parentOsId: osFinal.id,
             subOs: true,
             isVestuarioPronto: itIsVestuarioPronto,
             modeloIndice: idx,
@@ -14708,22 +14573,24 @@
               : `Costureira responsável: ${cObj.nome}. Fechamento para ${totPecas} peças de ${it.produtoNome}. Remuneração acordada: ${formatarMoeda(valPeca)}/un (Total a Pagar: ${formatarMoeda(valPeca * totPecas)}). Fechamento confidencial.`,
             statusBordado: "Pendente",
             statusCostura: "Pendente",
-            statusAcabamento: "Pendente"
+            statusAcabamento: "Pendente",
+            ultimaModificacaoMs: Date.now()
           });
         });
 
-        novaOS.subOrdensGeradas = subOrdens.map(s => s.id);
+        osFinal.subOrdensGeradas = subOrdens.map(s => s.id);
         db.ordensServico.unshift(...subOrdens);
       }
-      const idxExistenteNovaOS = (db.ordensServico || []).findIndex(o => !o.subOs && String(o.pedidoNumero) === String(pedidoOficial.numero));
       if (idxExistenteNovaOS !== -1) {
-        novaOS.id = db.ordensServico[idxExistenteNovaOS].id;
-        if (db.ordensServico[idxExistenteNovaOS].etapaAtual && db.ordensServico[idxExistenteNovaOS].etapaAtual !== 'Quarentena') {
-          novaOS.etapaAtual = db.ordensServico[idxExistenteNovaOS].etapaAtual;
+        const idxParentAtual = (db.ordensServico || []).findIndex(o => !o.subOs && o.id === osFinal.id);
+        if (idxParentAtual !== -1) {
+          db.ordensServico[idxParentAtual] = osFinal;
+        } else {
+          db.ordensServico.unshift(osFinal);
         }
-        db.ordensServico = db.ordensServico.filter(o => String(o.pedidoNumero) !== String(pedidoOficial.numero));
+      } else {
+        db.ordensServico.unshift(osFinal);
       }
-      db.ordensServico.unshift(novaOS);
 
       // 6. Adiciona artes para a fila do Nesting DTF automaticamente
       artesLista.forEach((art) => {
@@ -19828,6 +19695,7 @@
       const valorTotalBaixa = parseFloat((qtdBaixa * (Number(item.custoMedioUnitario) || 0)).toFixed(2));
 
       item.saldoAtual = novoSaldo;
+      item.ultimaModificacaoMs = Date.now();
 
       // Registra no histórico de movimentações
       if (!Array.isArray(db.historicoEstoque)) db.historicoEstoque = [];
@@ -19847,7 +19715,8 @@
         pedidoId: pedidoVinculo,
         responsavel: responsavel,
         observacoes: obs,
-        data: new Date().toISOString()
+        data: new Date().toISOString(),
+        ultimaModificacaoMs: Date.now()
       });
 
       salvarEstado();
@@ -20054,6 +19923,7 @@
           itemLoteExistente.saldoAtual = parseFloat((saldoAntigo + qtdEntrada).toFixed(2));
           itemLoteExistente.custoMedioUnitario = parseFloat(precoPago.toFixed(2));
           itemLoteExistente.fornecedorUltimo = fornecedor;
+          itemLoteExistente.ultimaModificacaoMs = Date.now();
           itemExistente = itemLoteExistente;
         } else {
           itemExistente = {
@@ -20067,7 +19937,8 @@
             estoqueMinimo: estoqueMin,
             custoMedioUnitario: parseFloat(precoPago.toFixed(2)),
             fornecedorUltimo: fornecedor,
-            notaFiscal: nfe
+            notaFiscal: nfe,
+            ultimaModificacaoMs: Date.now()
           };
           db.estoque.unshift(itemExistente);
         }
@@ -20082,6 +19953,7 @@
           itemExistente.saldoAtual = parseFloat(novoSaldo.toFixed(2));
           itemExistente.custoMedioUnitario = parseFloat(novoCustoMedio.toFixed(2));
           itemExistente.fornecedorUltimo = fornecedor;
+          itemExistente.ultimaModificacaoMs = Date.now();
         } else {
           itemExistente = {
             id: `EST-${Math.floor(100 + Math.random() * 900)}`,
@@ -20092,7 +19964,8 @@
             saldoAtual: parseFloat(qtdEntrada.toFixed(2)),
             estoqueMinimo: estoqueMin,
             custoMedioUnitario: parseFloat(precoPago.toFixed(2)),
-            fornecedorUltimo: fornecedor
+            fornecedorUltimo: fornecedor,
+            ultimaModificacaoMs: Date.now()
           };
           db.estoque.unshift(itemExistente);
         }
@@ -20121,7 +19994,8 @@
         fornecedor: fornecedor,
         responsavel: userLogado?.user_metadata?.full_name || 'Almoxarifado',
         observacoes: `Fornecedor: ${fornecedor} | NF: ${nfe}`,
-        data: new Date().toISOString()
+        data: new Date().toISOString(),
+        ultimaModificacaoMs: Date.now()
       });
 
       // Sincroniza em compras e financeiro com ID vinculado (PREVENÇÃO TOTAL DE DUPLICIDADE)
@@ -20138,7 +20012,8 @@
         previsaoChegada: new Date().toISOString().split('T')[0],
         lancadoEstoque: true,
         lote: isLoteSeparado ? codigoLote : null,
-        nfe: nfe
+        nfe: nfe,
+        ultimaModificacaoMs: Date.now()
       });
 
       // Lança a quitação financeira no caixa VINCULADA À COMPRA (impede soma duplicada em centros de custo)
@@ -20153,7 +20028,8 @@
         valor: valorTotalCompra,
         formaPagamento: "Boleto 30dd",
         categoria: categoriaInsumo,
-        centroCusto: 'CC-06'
+        centroCusto: 'CC-06',
+        ultimaModificacaoMs: Date.now()
       });
 
       salvarEstado();
@@ -20194,40 +20070,49 @@
       if (tipo === 'Entrada') {
         // Se era Entrada, retira o saldo que entrou por engano
         itemEst.saldoAtual = Math.max(0, parseFloat((saldoAtual - qtd).toFixed(2)));
+        itemEst.ultimaModificacaoMs = Date.now();
       } else if (tipo === 'Baixa' || tipo === 'Saida') {
         // Se era Baixa, devolve o saldo que foi baixado por engano
         itemEst.saldoAtual = parseFloat((saldoAtual + qtd).toFixed(2));
+        itemEst.ultimaModificacaoMs = Date.now();
       }
     }
+
+    const idsExcluidos = [movId, `EST-CAN-${movId}`];
 
     // 2. Remove do financeiro (db.lancamentosFinanceiros)
     if (Array.isArray(db.lancamentosFinanceiros)) {
       db.lancamentosFinanceiros = db.lancamentosFinanceiros.filter(l => {
-        if (l.estoqueMovId === mov.id || l.id === mov.lancamentoFinanceiroId) return false;
-        if (l.descricao && (l.descricao.includes(desc) || desc.includes(l.descricao.replace('Compra de Insumos: ', '')))) {
+        let remover = false;
+        if (l.estoqueMovId === mov.id || l.id === mov.lancamentoFinanceiroId) remover = true;
+        else if (l.descricao && (l.descricao.includes(desc) || desc.includes(l.descricao.replace('Compra de Insumos: ', '')))) {
           if (Math.abs((Number(l.valor) || 0) - (Number(mov.valorTotal) || 0)) < 0.05) {
-            return false;
+            remover = true;
           }
         }
-        return true;
+        if (remover && l.id) idsExcluidos.push(l.id);
+        return !remover;
       });
     }
 
     // 3. Remove de db.compras
     if (Array.isArray(db.compras)) {
       db.compras = db.compras.filter(c => {
-        if (c.estoqueMovId === mov.id || c.id === mov.compraId) return false;
-        if (c.itens && (c.itens.includes(desc) || desc.includes(c.itens))) {
+        let remover = false;
+        if (c.estoqueMovId === mov.id || c.id === mov.compraId) remover = true;
+        else if (c.itens && (c.itens.includes(desc) || desc.includes(c.itens))) {
           if (Math.abs((Number(c.valorTotal) || 0) - (Number(mov.valorTotal) || 0)) < 0.05) {
-            return false;
+            remover = true;
           }
         }
-        return true;
+        if (remover && c.id) idsExcluidos.push(c.id);
+        return !remover;
       });
     }
 
-    // 4. Remove completamente do histórico de estoque
+    // 4. Remove completamente do histórico de estoque e registra exclusão para sync
     db.historicoEstoque = db.historicoEstoque.filter(h => h.id !== movId && h.id !== `EST-CAN-${movId}`);
+    registrarExclusaoDb(idsExcluidos);
 
     salvarEstado(true);
     renderizarEstoque();
@@ -20251,6 +20136,7 @@
     }
 
     db.estoque = db.estoque.filter(e => e.id !== itemId);
+    registrarExclusaoDb(itemId);
     salvarEstado(true);
     renderizarEstoque();
     mostrarToast(`✓ Insumo "${item.descricao}" excluído do estoque com sucesso.`, 'green');
@@ -20716,6 +20602,7 @@
           itemExistente.gradeEstoque[t] = (parseInt(itemExistente.gradeEstoque[t], 10) || 0) + (gradeEnt[t] || 0);
         });
         itemExistente.gradeEstoque.total = novoSaldo;
+        itemExistente.ultimaModificacaoMs = Date.now();
       } else {
         const slugMod = modNome.substring(0, 3).toUpperCase().replace(/[^A-Z]/g, 'CAM');
         const slugCor = corNome.substring(0, 3).toUpperCase().replace(/[^A-Z]/g, 'COR');
@@ -20736,7 +20623,8 @@
           precoVendaSugerido: precoVendaSug,
           gradeEstoque: gradeEnt,
           fornecedorUltimo: fornecedor,
-          notaFiscal: nfe
+          notaFiscal: nfe,
+          ultimaModificacaoMs: Date.now()
         };
         db.estoque.unshift(itemExistente);
       }
@@ -20761,7 +20649,8 @@
         motivo: `Entrada de Vestuário Pronto (${isCompra ? 'Compra Fornecedor NF ' + nfe : 'Confecção Própria'})`,
         fornecedor: fornecedor,
         responsavel: 'Almoxarifado / Estoque',
-        data: new Date().toISOString()
+        data: new Date().toISOString(),
+        ultimaModificacaoMs: Date.now()
       });
 
       // Se for compra externa com lançamento financeiro
@@ -20776,7 +20665,8 @@
           valor: valorTotalCompra,
           formaPagamento: formaPag,
           categoria: "Compra de Mercadorias para Estoque",
-          centroCusto: "CC-06"
+          centroCusto: "CC-06",
+          ultimaModificacaoMs: Date.now()
         });
       }
 
@@ -20961,6 +20851,7 @@
           onConfirm: () => {
             if (!Array.isArray(db.produtosExcluidosIds)) db.produtosExcluidosIds = [];
             if (!db.produtosExcluidosIds.includes(pId)) db.produtosExcluidosIds.push(pId);
+            registrarExclusaoDb(pId);
             db.produtosBase = db.produtosBase.filter(p => p.id !== pId);
             salvarEstado(true);
             renderizarProdutos();
@@ -24009,6 +23900,7 @@
         desp.recorrencia = rec;
         desp.fornecedorFavorecido = fav;
         desp.observacoes = obs;
+        desp.ultimaModificacaoMs = Date.now();
         mostrarToast(`Despesa "${desc}" atualizada com sucesso!`, 'green');
       } else {
         const novaDesp = {
@@ -24028,7 +23920,8 @@
           valorPago: null,
           formaPagamentoPago: null,
           comprovanteDoc: null,
-          lancamentoId: null
+          lancamentoId: null,
+          ultimaModificacaoMs: Date.now()
         };
         if (!Array.isArray(db.despesasFixas)) db.despesasFixas = [];
         db.despesasFixas.unshift(novaDesp);
@@ -24132,6 +24025,7 @@
       desp.valorPago = valorPago;
       desp.formaPagamentoPago = formaPagto;
       desp.comprovanteDoc = comprovante;
+      desp.ultimaModificacaoMs = Date.now();
       if (obs) {
         desp.observacoes = desp.observacoes ? `${desp.observacoes} | ${obs}` : obs;
       }
@@ -24145,7 +24039,8 @@
         descricao: `Baixa Despesa: ${desp.descricao} (${desp.categoria})`,
         formaPagamento: formaPagto,
         valor: valorPago,
-        despesaId: desp.id
+        despesaId: desp.id,
+        ultimaModificacaoMs: Date.now()
       };
       if (!Array.isArray(db.lancamentosFinanceiros)) db.lancamentosFinanceiros = [];
       db.lancamentosFinanceiros.unshift(novoLancamento);
@@ -24174,6 +24069,10 @@
 
       // Remover lançamento financeiro correspondente
       if (Array.isArray(db.lancamentosFinanceiros)) {
+        const idsEstornados = db.lancamentosFinanceiros
+          .filter(l => l.id === desp.lancamentoId || l.despesaId === desp.id)
+          .map(l => l.id);
+        registrarExclusaoDb(idsEstornados);
         db.lancamentosFinanceiros = db.lancamentosFinanceiros.filter(l => l.id !== desp.lancamentoId && l.despesaId !== desp.id);
       }
 
@@ -24189,6 +24088,7 @@
       desp.formaPagamentoPago = null;
       desp.comprovanteDoc = null;
       desp.lancamentoId = null;
+      desp.ultimaModificacaoMs = Date.now();
 
       salvarEstado();
       renderizarFinanceiro();
@@ -24202,12 +24102,19 @@
     if (!desp) return;
 
     if (confirm(`Deseja realmente excluir a despesa "${desp.descricao}"?\nEsta ação removerá o registro do sistema.`)) {
+      const idsExcluidos = [despesaId];
       // Se estava paga, remover o lançamento do livro caixa
       if (Array.isArray(db.lancamentosFinanceiros)) {
+        db.lancamentosFinanceiros.forEach(l => {
+          if (l.id === desp.lancamentoId || l.despesaId === desp.id) {
+            if (l.id) idsExcluidos.push(l.id);
+          }
+        });
         db.lancamentosFinanceiros = db.lancamentosFinanceiros.filter(l => l.id !== desp.lancamentoId && l.despesaId !== desp.id);
       }
 
       db.despesasFixas = db.despesasFixas.filter(d => d.id !== despesaId);
+      registrarExclusaoDb(idsExcluidos);
       salvarEstado();
       renderizarFinanceiro();
       mostrarToast(`Despesa "${desp.descricao}" removida com sucesso.`, 'green');
@@ -24221,6 +24128,7 @@
 
     if (confirm(`Deseja remover o lançamento "${lan.descricao}" de ${formatarMoeda(lan.valor)}?`)) {
       db.lancamentosFinanceiros = db.lancamentosFinanceiros.filter(l => l.id !== lanId);
+      registrarExclusaoDb(lanId);
       if (lan.despesaId) {
         const desp = (db.despesasFixas || []).find(d => d.id === lan.despesaId);
         if (desp && desp.status === 'Pago') {
@@ -24228,6 +24136,7 @@
           desp.dataPagamento = null;
           desp.valorPago = null;
           desp.lancamentoId = null;
+          desp.ultimaModificacaoMs = Date.now();
         }
       }
       salvarEstado();
@@ -24323,7 +24232,8 @@
         valor: valor,
         formaPagamento: forma,
         centroCusto: centroCusto,
-        categoria: "Lançamento Manual"
+        categoria: "Lançamento Manual",
+        ultimaModificacaoMs: Date.now()
       });
 
       salvarEstado();
@@ -24702,6 +24612,7 @@
     if (!confirm(`Tem certeza que deseja excluir o equipamento "${eq.nome}" do parque fabril?`)) return;
 
     db.equipamentosDepreciacao = db.equipamentosDepreciacao.filter(e => e.id !== id);
+    registrarExclusaoDb(id);
     salvarBancoDados();
     mostrarNotificacaoFeedback(`🗑️ Equipamento "${eq.nome}" removido.`);
     renderizarFinanceiro();
@@ -25101,7 +25012,7 @@
         status: status,
         previsaoChegada: new Date().toISOString().split('T')[0],
         lancadoEstoque: false,
-        centroCusto: centroCusto
+        ultimaModificacaoMs: Date.now()
       };
 
       db.compras.unshift(novaCompra);
@@ -25115,7 +25026,8 @@
         cliente: fornecedor,
         valor: valor,
         formaPagamento: forma,
-        categoria: cat
+        categoria: cat,
+        ultimaModificacaoMs: Date.now()
       });
 
       salvarEstado();
@@ -26369,15 +26281,19 @@
         const id = btn.getAttribute('data-id');
         const nome = btn.getAttribute('data-nome');
         if (confirm(`Deseja realmente remover o prestador "${nome}" do sistema?`)) {
+          const idsRemovidos = [id];
           if (Array.isArray(db.prestadores)) {
+            db.prestadores.forEach(p => { if ((p.id === id || p.nome === nome) && p.id) idsRemovidos.push(p.id); });
             db.prestadores = db.prestadores.filter(p => p.id !== id && p.nome !== nome);
             try {
               localStorage.setItem('texfy_prestadores_seguro', JSON.stringify(db.prestadores));
             } catch (eSec) {}
           }
           if (Array.isArray(db.costureiras)) {
+            db.costureiras.forEach(c => { if ((c.id === id || c.nome === nome) && c.id) idsRemovidos.push(c.id); });
             db.costureiras = db.costureiras.filter(c => c.id !== id && c.nome !== nome);
           }
+          registrarExclusaoDb(idsRemovidos);
           salvarEstado(true);
           if (window.ERP_CLOUD && typeof window.ERP_CLOUD.sincronizarImediatoComNuvem === 'function') {
             window.ERP_CLOUD.sincronizarImediatoComNuvem(db);
@@ -26411,6 +26327,7 @@
         if (confirm(`Deseja realmente excluir "${col.nome}" da equipe? O acesso deste funcionário será revogado imediatamente.`)) {
           db.equipe = (db.equipe || []).filter(u => u.id !== id);
           db.costureiras = (db.costureiras || []).filter(c => c.id !== id);
+          registrarExclusaoDb(id);
           salvarEstado();
           renderizarEquipe();
           mostrarToast(`Usuário "${col.nome}" removido do sistema.`, 'green');
@@ -26655,7 +26572,8 @@
         observacoes: obs,
         status: 'Ativo',
         criadoEm: (prestadorEdicao && prestadorEdicao.criadoEm) ? prestadorEdicao.criadoEm : new Date().toISOString(),
-        atualizadoEm: new Date().toISOString()
+        atualizadoEm: new Date().toISOString(),
+        ultimaModificacaoMs: Date.now()
       };
 
       if (!Array.isArray(db.prestadores)) db.prestadores = [];
@@ -26818,7 +26736,8 @@
         valorRemuneracao: valPeca * 100,
         status: 'Ativo',
         observacoes: obs,
-        criadoEm: new Date().toISOString()
+        criadoEm: new Date().toISOString(),
+        ultimaModificacaoMs: Date.now()
       };
 
       if (!Array.isArray(db.costureiras)) db.costureiras = [];
@@ -27098,6 +27017,7 @@
         col.valorRemuneracao = remun;
         col.tipoComissao = tipoComissao;
         col.taxaComissao = taxaComissao;
+        col.ultimaModificacaoMs = Date.now();
 
         if (alterouSenha) {
           col.auth = authObj;
@@ -27114,6 +27034,7 @@
           costMatch.telefone = col.telefone;
           costMatch.especialidade = col.especialidade;
           costMatch.capacidadeDiaPecas = col.capacidadeDiaPecas;
+          costMatch.ultimaModificacaoMs = Date.now();
         }
 
         salvarEstado();
@@ -27144,7 +27065,8 @@
           valorRemuneracao: remun,
           tipoComissao: tipoComissao,
           taxaComissao: taxaComissao,
-          criadoEm: new Date().toISOString()
+          criadoEm: new Date().toISOString(),
+          ultimaModificacaoMs: Date.now()
         };
 
         if (!Array.isArray(db.equipe)) db.equipe = [];
@@ -27240,21 +27162,12 @@
 
     if (temCloudEditado) {
       const merged = Object.assign({}, db.empresa || {}, empCloud);
-      const cnpjLimpo = String(merged.cnpj || '').replace(/\D/g, '');
-      if (cnpjLimpo && cnpjLimpo !== '59441843000176' && merged.nfeioCompanyId === 'b8ac27d9851944a8baa5ad0c134d08f9') {
-        merged.nfeioCompanyId = '';
-      }
       if (db) db.empresa = merged;
       return merged;
     }
 
     if (temDbEditado) {
-      const mergedDb = Object.assign({}, db.empresa);
-      const cnpjLimpo = String(mergedDb.cnpj || '').replace(/\D/g, '');
-      if (cnpjLimpo && cnpjLimpo !== '59441843000176' && mergedDb.nfeioCompanyId === 'b8ac27d9851944a8baa5ad0c134d08f9') {
-        mergedDb.nfeioCompanyId = '';
-      }
-      return mergedDb;
+      return Object.assign({}, db.empresa);
     }
 
     if (db) db.empresa = Object.assign({}, empPadraoConta, db.empresa || {});
@@ -27361,399 +27274,7 @@
           houveAlteracao = true;
         }
       }
-
-      // 2. Nota 34 (anterior que foi CANCELADA na SEFAZ)
-      if (nf.numero === 34 || nf.nfeioId === '4b5ad6a1409d4c72bee4ef4ee49d5928') {
-        nf.numero = 34;
-        nf.chaveAcesso = '42261159441843000176550010000000341885008000';
-        nf.protocolo = '242260532925846';
-        if (nf.statusSefaz !== 'cancelada') {
-          nf.statusSefaz = 'cancelada';
-          nf.motivoCancelamento = 'Cancelamento homologado na SEFAZ por divergência de produtos e quantidades';
-          houveAlteracao = true;
-        }
-      }
     });
-
-    const isContaPrimeUniformes = Boolean(
-      (b.pedidos || []).some(p => (p.clienteNome || '').toLowerCase().includes('base mecanica')) ||
-      notas.some(n => n.numero === 34 || n.numero === 45 || n.nfeioId === 'ba1b64f074904e9596093ce2dc53756a')
-    );
-
-    if (isContaPrimeUniformes) {
-      // 3. Garante a inclusão e autorização da NF-e #45 (Base Mecânica Pesada) oficial da SEFAZ
-      let nf45 = notas.find(n => n.numero === 45 || n.nfeioId === 'ba1b64f074904e9596093ce2dc53756a');
-      if (!nf45) {
-        nf45 = {
-          id: 'nfe_45_basemecanica',
-          numero: 45,
-          serie: '1',
-          modelo: '55',
-          chaveAcesso: '42261159441843000176550010000000451084442202',
-          protocolo: '242260533082651',
-          dataEmissao: '06/11/2026 14:42:55',
-          dataEmissaoIso: '2026-11-06T14:42:55-03:00',
-          dataSaida: '06/11/2026 14:42:55',
-          statusSefaz: 'autorizada',
-          ambiente: 'producao',
-          naturezaOperacao: 'Venda de Produção Própria do Estabelecimento',
-          cfop: '5101',
-          pedidoId: 'PED-101',
-          pedidoNumero: '101',
-          nfeioId: 'ba1b64f074904e9596093ce2dc53756a',
-          danfeUrl: 'https://api.nfse.io/v2/companies/b8ac27d9851944a8baa5ad0c134d08f9/productinvoices/ba1b64f074904e9596093ce2dc53756a/pdf',
-          xmlUrl: 'https://api.nfse.io/v2/companies/b8ac27d9851944a8baa5ad0c134d08f9/productinvoices/ba1b64f074904e9596093ce2dc53756a/xml',
-          aliquotaSimples: 4.5,
-          cliente: {
-            id: 'CLI-BASEMECANICA',
-            nome: 'Base Mecanica Pesada Ltda',
-            razaoSocial: 'Base Mecanica Pesada Ltda',
-            documento: '62.007.964/0001-19',
-            cnpj: '62.007.964/0001-19',
-            ie: '264546407',
-            telefone: '4799324720',
-            endereco: {
-              logradouro: 'Rua Fernando Germano Potter',
-              numero: '57',
-              bairro: 'Centro',
-              cidade: 'Itajaí',
-              uf: 'SC',
-              cep: '88311-540'
-            }
-          },
-          itens: [
-            {
-              codigo: 'MOD-001',
-              descricao: 'calça brim 3 bolsos elástico total',
-              ncm: '62034200',
-              cfop: '5101',
-              csosn: '102',
-              unidade: 'UN',
-              quantidade: 18,
-              valorUnitario: 62.50,
-              valorTotal: 1125.00
-            }
-          ],
-          totais: {
-            valorTotal: 1125.00,
-            valorProdutos: 1125.00,
-            valorImpostosSimples: 50.63,
-            valorAproximadoTributos: 151.31
-          }
-        };
-        notas.unshift(nf45);
-        houveAlteracao = true;
-      } else {
-        nf45.numero = 45;
-        nf45.chaveAcesso = '42261159441843000176550010000000451084442202';
-        nf45.protocolo = '242260533082651';
-        nf45.statusSefaz = 'autorizada';
-        nf45.danfeUrl = 'https://api.nfse.io/v2/companies/b8ac27d9851944a8baa5ad0c134d08f9/productinvoices/ba1b64f074904e9596093ce2dc53756a/pdf';
-        nf45.xmlUrl = 'https://api.nfse.io/v2/companies/b8ac27d9851944a8baa5ad0c134d08f9/productinvoices/ba1b64f074904e9596093ce2dc53756a/xml';
-      }
-
-      // 4. Vincula Pedido #101 com a NF-e #45 (apenas se a #45 estiver ativa)
-      const ped101 = (b.pedidos || []).find(p => String(p.numero) === '101' || p.id === 'PED-101');
-      if (ped101 && nf45.statusSefaz !== 'cancelada' && (ped101.nfeNumero !== 45 || ped101.nfeId !== nf45.id)) {
-        ped101.nfeNumero = 45;
-        ped101.nfeId = nf45.id;
-        houveAlteracao = true;
-      }
-
-      // 4a. Restaura e unifica automaticamente o Pedido #101 (Base Mecânica Pesada) cujo teste de repartição o cliente pediu para desfazer
-      if (!b.configFiscal) b.configFiscal = {};
-      const os101 = (b.ordensServico || []).find(o => !o.subOs && (String(o.pedidoNumero) === '101' || o.id === 'OS-101'));
-      const temSubOs101 = (b.ordensServico || []).some(o => o.subOs && (String(o.pedidoNumero) === '101' || o.parentOsId === 'OS-101' || String(o.id).startsWith('OS-101-')));
-      const temLotes101 = (ped101 && Array.isArray(ped101.itens) && ped101.itens.length > 1 && ped101.itens.some(it => /\(Lote\s+[A-Z0-9]+\)/i.test(it.produtoNome || ''))) ||
-        (os101 && Array.isArray(os101.itens) && os101.itens.length > 1 && os101.itens.some(it => /\(Lote\s+[A-Z0-9]+\)/i.test(it.produtoNome || '')));
-      if (!b.configFiscal._reparticaoPed101DesfeitaV1 && (temSubOs101 || temLotes101 || (os101 && os101.desmembrada))) {
-        b.ordensServico = (b.ordensServico || []).filter(o => {
-          if (o.subOs && (String(o.pedidoNumero) === '101' || (os101 && o.parentOsId === os101.id) || String(o.id).startsWith('OS-101-'))) return false;
-          return true;
-        });
-        if (os101) {
-          os101.desmembrada = false;
-          delete os101.subOrdensGeradas;
-          if (os101.etapaAtual === 'Repartida') {
-            os101.etapaAtual = os101.etapaAnteriorReparticao || (ped101 && ped101.etapaProducao && ped101.etapaProducao !== 'Repartida' ? ped101.etapaProducao : 'Corte');
-          }
-        }
-        if (typeof reunificarItensDeReparticao === 'function') {
-          reunificarItensDeReparticao(os101, ped101);
-        }
-        b.configFiscal._reparticaoPed101DesfeitaV1 = true;
-        houveAlteracao = true;
-      }
-
-      // 4b. Garante que também no cadastro de clientes a Base Mecânica Pesada tenha sua IE de SC (264546407) e IBGE de Itajaí
-      const cliBase = (b.clientes || []).find(c => String(c.documento || c.cnpj || '').replace(/\D/g, '') === '62007964000119' || (c.nome || '').toLowerCase().includes('base mecanica'));
-      if (cliBase && (!cliBase.ie || cliBase.ie === 'ISENTO')) {
-        cliBase.ie = '264546407';
-        cliBase.inscricaoEstadual = '264546407';
-        cliBase.ibge = '4208203';
-        houveAlteracao = true;
-      }
-
-      // 4c. Garante que o cliente Agile Truck (CNPJ 37.482.413/0001-60) esteja com a IE real ativa da SEFAZ/SC (260549100) e nunca com a IE da própria Prime (263420248)
-      let cliAgile = (b.clientes || []).find(c =>
-        String(c.documento || c.cnpj || '').replace(/\D/g, '') === '37482413000160' ||
-        (c.nomeFantasia || c.nome || c.razaoSocial || '').toLowerCase().includes('agile truck')
-      );
-      if (!cliAgile) {
-        cliAgile = {
-          id: 'CLI-AGILETRUCK',
-          nome: 'Agile Truck',
-          nomeFantasia: 'Agile Truck',
-          razaoSocial: 'AGILE TRUCK LTDA',
-          cnpj: '37.482.413/0001-60',
-          documento: '37.482.413/0001-60',
-          ie: '260549100',
-          inscricaoEstadual: '260549100',
-          ibge: '4208203',
-          contatoNome: 'Agile Truck',
-          cargoContato: 'Responsável',
-          telefone: '4799234791',
-          email: 'contabilidade@ritmocon.com.br',
-          endereco: 'Rua Francisco Reis, nº 970, (Bloco C)',
-          bairro: 'Cordeiros',
-          cidade: 'Itajaí',
-          uf: 'SC',
-          cep: '88311-735',
-          ramoAtividade: 'Transporte & Logística',
-          tipoPessoa: 'PJ',
-          totalPedidosFeitos: 1,
-          faturamentoAcumulado: 1590.00,
-          dataUltimaCompra: '2026-11-26'
-        };
-        if (!Array.isArray(b.clientes)) b.clientes = [];
-        b.clientes.unshift(cliAgile);
-        houveAlteracao = true;
-      } else {
-        const ieAgileLimpa = String(cliAgile.ie || cliAgile.inscricaoEstadual || '').replace(/\D/g, '');
-        if (ieAgileLimpa !== '260549100') {
-          cliAgile.ie = '260549100';
-          cliAgile.inscricaoEstadual = '260549100';
-          cliAgile.ibge = '4208203';
-          houveAlteracao = true;
-        }
-        if (!cliAgile.cnpj || String(cliAgile.cnpj).replace(/\D/g, '') !== '37482413000160') {
-          cliAgile.cnpj = '37.482.413/0001-60';
-          cliAgile.documento = '37.482.413/0001-60';
-          houveAlteracao = true;
-        }
-      }
-
-      // 4d. Restaura automaticamente o Pedido #115 (Agile Truck - R$ 1.590,00 - 30x Camisa Polo Tradicional Piquet Preto Reativo)
-      // caso tenha desaparecido durante sincronização após a tentativa da NF-e #53
-      const excluidosPrime = new Set(Array.isArray(b.registrosExcluidosIds) ? b.registrosExcluidosIds.map(x => String(x)) : []);
-      const ped115Existe = (b.pedidos || []).some(p => String(p.numero) === '115' || p.id === 'PED-115');
-      if (!ped115Existe && !excluidosPrime.has('PED-115') && !excluidosPrime.has('num:115')) {
-        const grade115 = { pp: 0, p: 6, m: 6, g: 6, gg: 6, xg: 0, g1: 6, g2: 0, g3: 0, g4: 0, g5: 0, total: 30 };
-        const precosTam115 = { pp: 52, p: 52, m: 52, g: 52, gg: 52, xg: 57, g1: 57, g2: 57, g3: 57, g4: 57, g5: 57 };
-        const item115 = {
-          id: 'ITEM-115-1',
-          produtoId: 'PROD-001',
-          produtoNome: 'Camisa Polo Tradicional Piquet',
-          tipoMalhaPadrao: 'Malha Piquet PA (50% Algodão / 50% Poliéster)',
-          corTecido: 'Preto Reativo',
-          corPrincipal: 'Preto Reativo',
-          observacoesCoresDetalhes: '',
-          grade: grade115,
-          precosPorTamanho: precosTam115,
-          precoVendaUnitario: 52.00,
-          valorTotalVenda: 1590.00,
-          valorSubtotal: 1590.00,
-          custoTecidoKg: 48.50,
-          consumoTecido: 0.28,
-          margemErroTecido: 8.0,
-          custoAviamento: 4.80,
-          custoEstampaTotal: 5.50,
-          custoCostura: 7.50,
-          custoUnitarioProducao: 32.47,
-          custoTotalProducao: 974.10,
-          lucroTotal: 615.90,
-          margemReal: 38.74
-        };
-        const ped115Restaurado = {
-          id: 'PED-115',
-          numero: 115,
-          ultimaModificacaoMs: Date.now(),
-          tipoRegistro: 'Pedido',
-          dataCriacao: '2026-11-26',
-          clienteId: cliAgile.id || 'CLI-AGILETRUCK',
-          clienteNome: cliAgile.nomeFantasia || cliAgile.nome || 'Agile Truck',
-          clienteTelefone: cliAgile.telefone || '4799234791',
-          status: 'Em Producao',
-          etapaProducao: 'Expedicao',
-          quarentenaAprovada: true,
-          itens: [item115],
-          produtoId: 'PROD-001',
-          produtoNome: 'Camisa Polo Tradicional Piquet',
-          corTecido: 'Preto Reativo',
-          corPrincipal: 'Preto Reativo',
-          tecidoEspecificacao: 'Malha Piquet PA (50% Algodão / 50% Poliéster)',
-          tipoPersonalizacao: 'Estampa/Bordado Conforme Pedido',
-          grade: grade115,
-          precosPorTamanho: precosTam115,
-          quantidadeTotal: 30,
-          precoUnitarioVenda: 52.00,
-          valorBrutoVenda: 1590.00,
-          desconto: 0,
-          valorDesconto: 0,
-          valorTotalVenda: 1590.00,
-          custoTotalEstimado: 974.10,
-          lucroLiquidoEstimado: 615.90,
-          margemLucroPercentual: 38.74,
-          condicaoPagamento: 'Sem Entrada • R$ 1.590,00 via Boleto Bancário Faturado (na entrega / vencimento)',
-          sinalPago: false,
-          valorSinalPago: 0,
-          saldoPendente: 1590.00,
-          pagamentoDetalhes: {
-            temEntrada: false,
-            valorEntrada: 0,
-            percEntrada: 0,
-            formaEntrada: 'Boleto Bancário Faturado',
-            sinalCompensado: false,
-            temSaldo: true,
-            valorSaldo: 1590.00,
-            formaSaldo: 'Boleto Bancário Faturado',
-            parcelasQtd: 1,
-            parcelas: [
-              {
-                id: 'PARC-115-1',
-                numero: 1,
-                totalParcelas: 1,
-                valor: 1590.00,
-                dataVencimento: '2026-12-11',
-                formaPagamento: 'Boleto Bancário Faturado',
-                status: 'Pendente'
-              }
-            ]
-          },
-          transporte: {
-            modalidade: '9',
-            transportadoraNome: 'RETIRADA NO LOCAL / ENTREGA PRÓPRIA',
-            volumesQtd: 1,
-            volumesEspecie: 'CAIXAS',
-            pesoLiquido: 7.000,
-            pesoBruto: 7.500
-          },
-          dataPrevisaoEntrega: '2026-12-11',
-          dataMetaInterna: '2026-12-04',
-          prazoPedidoDias: 15,
-          prazoInternoDias: 10,
-          notaFiscalEmitida: false
-        };
-        if (!Array.isArray(b.pedidos)) b.pedidos = [];
-        b.pedidos.unshift(ped115Restaurado);
-        houveAlteracao = true;
-
-        const os115Existe = (b.ordensServico || []).some(o => String(o.pedidoNumero) === '115');
-        if (!os115Existe) {
-          if (!Array.isArray(b.ordensServico)) b.ordensServico = [];
-          b.ordensServico.unshift({
-            id: 'OS-115',
-            pedidoId: 'PED-115',
-            pedidoNumero: 115,
-            cliente: ped115Restaurado.clienteNome,
-            produto: 'Camisa Polo Tradicional Piquet',
-            itens: [item115],
-            corTecido: 'Preto Reativo',
-            quantidadeTotal: 30,
-            grade: grade115,
-            etapaAtual: 'Expedicao',
-            costureiraDesignada: (b.costureiras && b.costureiras[0]?.nome) || 'Oficina Interna',
-            costureiraId: (b.costureiras && b.costureiras[0]?.id) || 'COST-01',
-            valorCosturaPeca: 7.50,
-            consumoTecido: 0.28,
-            tecidoConsumidoKg: '9.1',
-            dataEntradaCorte: '2026-11-26',
-            dataPrevisaoEntrega: '2026-12-11',
-            dataMetaInterna: '2026-12-04',
-            statusBordado: 'Concluido',
-            statusCostura: 'Concluido',
-            statusAcabamento: 'Concluido'
-          });
-        }
-      }
-
-      // Reconciliação do Pedido #115 (Agile Truck) com sua Nota Fiscal (seja #54 ou #53)
-      const nfAgile = notas.find(n =>
-        Number(n.numero) === 54 || Number(n.numero) === 53 ||
-        n.nfeioId === '01a219d2f3ec78168d527c4de78ac926' ||
-        n.pedidoId === 'PED-115' || String(n.pedidoNumero) === '115' ||
-        (n.cliente && String(n.cliente.documento || '').replace(/\D/g, '') === '37482413000160') ||
-        (n.cliente && (n.cliente.nome || '').toLowerCase().includes('agile'))
-      );
-      if (nfAgile) {
-        if (nfAgile.cliente && String(nfAgile.cliente.documento || '').replace(/\D/g, '') === '37482413000160') {
-          nfAgile.cliente.ie = '260549100';
-        }
-        if (!nfAgile.pedidoId) nfAgile.pedidoId = 'PED-115';
-        if (!nfAgile.pedidoNumero) nfAgile.pedidoNumero = 115;
-        const p115 = (b.pedidos || []).find(p => String(p.numero) === '115' || p.id === 'PED-115');
-
-        // Preserva rigorosamente o peso bruto/líquido original e as duplicatas/boletos da Agile Truck
-        nfAgile.transporte = {
-          modalidade: '9',
-          transportadoraNome: 'RETIRADA NO LOCAL / ENTREGA PRÓPRIA',
-          volumesQtd: 1,
-          volumesEspecie: 'CAIXAS',
-          pesoLiquido: 7.000,
-          pesoBruto: 7.500
-        };
-        nfAgile.parcelas = [
-          {
-            numero: '001',
-            vencimento: '2026-12-11',
-            valor: 1590.00,
-            formaPagamento: 'Boleto Bancário Faturado'
-          }
-        ];
-        nfAgile.fatura = {
-          numero: '115',
-          valorOriginal: 1590.00,
-          valorDesconto: 0,
-          valorLiquido: 1590.00
-        };
-        nfAgile.meioPagamento = '15';
-        nfAgile.formaPagamentoCodigo = '15';
-        nfAgile.formaPagamentoDescricao = 'Boleto Bancário Faturado';
-        houveAlteracao = true;
-
-        if (nfAgile.statusSefaz === 'rejeitada' && Number(nfAgile.numero) === 53) {
-          const temNf54Auto = notas.some(n => Number(n.numero) === 54 && n.statusSefaz === 'autorizada');
-          if (!temNf54Auto && p115 && (p115.notaFiscalEmitida || p115.nfeNumero === 53)) {
-            p115.notaFiscalEmitida = false;
-            delete p115.nfeId;
-            delete p115.nfeNumero;
-            houveAlteracao = true;
-          }
-        } else if (nfAgile.statusSefaz === 'autorizada' || Number(nfAgile.numero) === 54) {
-          if (p115 && (!p115.notaFiscalEmitida || p115.nfeNumero !== nfAgile.numero)) {
-            p115.notaFiscalEmitida = true;
-            p115.nfeNumero = nfAgile.numero || 54;
-            p115.nfeId = nfAgile.id;
-            houveAlteracao = true;
-          }
-          if ((!nfAgile.itens || !Array.isArray(nfAgile.itens) || nfAgile.itens.length === 0) && p115 && Array.isArray(p115.itens) && p115.itens.length > 0) {
-            nfAgile.itens = p115.itens.map(it => ({
-              codigo: it.codigo || it.produtoId || 'MOD-001',
-              descricao: it.produtoNome || 'Camisa Polo Tradicional Piquet',
-              ncm: it.ncm || '6105.10.00',
-              cfop: it.cfop || '5101',
-              csosn: it.csosn || '102',
-              unidade: it.unidade || 'UN',
-              quantidade: it.grade?.total || 30,
-              valorUnitario: it.precoVendaUnitario || 52.00,
-              valorTotal: it.valorTotalVenda || 1590.00,
-              grade: it.grade
-            }));
-            houveAlteracao = true;
-          }
-        }
-      }
-    }
 
     // Reconciliação Geral Bidirecional: toda nota autorizada vinculada a um pedido
     // garante o status de emitida no pedido e recupera produtos, transportes e duplicatas
@@ -27814,7 +27335,7 @@
     });
 
     if (!b.configFiscal) b.configFiscal = {};
-    const pisoMinimo = isContaPrimeUniformes ? 46 : 1;
+    const pisoMinimo = 1;
     const limpouFantasma = b.notasFiscais.length !== qtdAntesLimpeza;
     const proximoEsperado = limpouFantasma
       ? Math.max(maiorNota + 1, pisoMinimo)
@@ -27845,7 +27366,7 @@
         const maiorLocalValida = (db.notasFiscais || [])
           .filter(n => Boolean(n.nfeioId) || n.statusSefaz !== 'rejeitada')
           .reduce((m, n) => Math.max(m, parseInt(n.numero, 10) || 0), 0);
-        const proxReal = Math.max(maiorLocalValida + 1, res.proximoNumeroSefaz || 46, 46);
+        const proxReal = Math.max(maiorLocalValida + 1, Number(res.proximoNumeroSefaz) || 1, 1);
         if (db.configFiscal.proximoNumero !== proxReal) {
           db.configFiscal.proximoNumero = proxReal;
           mudou = true;
@@ -28022,56 +27543,15 @@
   }
 
   function obterConfigFiscal() {
-    const emp = (typeof obterEmpresaAtiva === 'function') ? obterEmpresaAtiva() : (db.empresa || {});
-    const isPrime = String(emp.cnpj || '').replace(/\D/g, '') === '59441843000176';
-
-    if (isPrime && (!db.configFiscal || !db.configFiscal.nfeioCompanyId || db.configFiscal.nfeioCompanyId === 'd71ac805e1324f43a6ed2800e9a82f47')) {
-      db.configFiscal = Object.assign({}, db.configFiscal || {}, {
-        ambiente: 'producao', // SEFAZ Produção Oficial
-        serie: '1',
-        proximoNumero: 46,
-        regimeTributario: 'Simples Nacional',
-        aliquotaSimplesNacional: 4.5,
-        tipoEmissao: '1',
-        naturezaOperacaoPadrao: 'Venda de Produção Própria do Estabelecimento',
-        cfopEstadualPadrao: '5101',
-        cfopInterestadualPadrao: '6101',
-        csosnPadrao: '102',
-        provedorApi: 'nfeio',
-        apiToken: 'xZmurLgFPBsPRao5stS31ZlpWIinXUDmNIQMXdzbau6WgNdviSEGyv5c1sAd8JTXsGA',
-        tecnospeedApiKey: 'xZmurLgFPBsPRao5stS31ZlpWIinXUDmNIQMXdzbau6WgNdviSEGyv5c1sAd8JTXsGA',
-        nfeioApiKey: 'xZmurLgFPBsPRao5stS31ZlpWIinXUDmNIQMXdzbau6WgNdviSEGyv5c1sAd8JTXsGA',
-        nfeioCompanyId: 'b8ac27d9851944a8baa5ad0c134d08f9', // Prime Uniformes (PACIFIC WAVE)
-        tecnospeedAmbiente: 'producao',
-        certificadoA1: {
-          instalado: true,
-          nomeArquivo: 'PACIFIC WAVE COMPANY LTDA_59441843000176certificado.pfx',
-          validade: '23/03/2027',
-          emissor: 'RFB e-CNPJ A1 / ICP-Brasil',
-          senhaSalva: true,
-          senha: 'nino230601',
-          dataUpload: new Date().toISOString()
-        }
-      });
-      salvarEstado();
-    } else if (!isPrime) {
-      if (!db.configFiscal) db.configFiscal = {};
-      if (db.configFiscal.nfeioCompanyId === 'b8ac27d9851944a8baa5ad0c134d08f9' || db.configFiscal.nfeioCompanyId === 'd71ac805e1324f43a6ed2800e9a82f47') {
-        db.configFiscal.nfeioCompanyId = (emp.nfeioCompanyId && emp.nfeioCompanyId !== 'b8ac27d9851944a8baa5ad0c134d08f9') ? emp.nfeioCompanyId : '';
-      }
-      if (db.configFiscal.certificadoA1?.nomeArquivo && String(db.configFiscal.certificadoA1.nomeArquivo).includes('59441843000176')) {
-        db.configFiscal.certificadoA1 = null;
-      }
-    }
-
-    if (isPrime) {
-      db.configFiscal.ambiente = 'producao';
-      db.configFiscal.tecnospeedAmbiente = 'producao';
-      if (!db.configFiscal.aliquotaSimplesNacional) db.configFiscal.aliquotaSimplesNacional = 4.5;
-      if (db.configFiscal.ocultarFantasiaDanfePadrao === undefined) {
-        db.configFiscal.ocultarFantasiaDanfePadrao = true;
-      }
-    }
+    if (!db.configFiscal) db.configFiscal = {};
+    if (typeof db.configFiscal.proximoNumero === 'undefined' || db.configFiscal.proximoNumero === null) db.configFiscal.proximoNumero = 1;
+    if (typeof db.configFiscal.serie === 'undefined') db.configFiscal.serie = '1';
+    if (typeof db.configFiscal.ambiente === 'undefined') db.configFiscal.ambiente = 'homologacao';
+    if (typeof db.configFiscal.regimeTributario === 'undefined') db.configFiscal.regimeTributario = 'Simples Nacional';
+    if (typeof db.configFiscal.aliquotaSimplesNacional === 'undefined') db.configFiscal.aliquotaSimplesNacional = 4.5;
+    if (typeof db.configFiscal.cfopEstadualPadrao === 'undefined') db.configFiscal.cfopEstadualPadrao = '5101';
+    if (typeof db.configFiscal.cfopInterestadualPadrao === 'undefined') db.configFiscal.cfopInterestadualPadrao = '6101';
+    if (typeof db.configFiscal.csosnPadrao === 'undefined') db.configFiscal.csosnPadrao = '102';
 
     obterProximoNumeroNfe();
     return db.configFiscal;
@@ -29704,6 +29184,7 @@
           protocolo: res.protocoloEvento || '13526099999999',
           dataEvento: agora.toLocaleDateString('pt-BR') + ' ' + agora.toLocaleTimeString('pt-BR')
         });
+        nfe.ultimaModificacaoMs = Date.now();
 
         salvarEstado(true);
         fecharModal(modalEl);
@@ -29799,6 +29280,7 @@
       nfe.statusSefaz = 'cancelada';
       nfe.motivoCancelamento = motivo;
       nfe.dataCancelamento = new Date().toLocaleString('pt-BR');
+      nfe.ultimaModificacaoMs = Date.now();
 
       // Desvincula do pedido para permitir emissão de nova nota substituta
       if (Array.isArray(db.pedidos)) {
@@ -29806,6 +29288,8 @@
           if (p.nfeId === nfe.id || String(p.nfeNumero) === String(nfe.numero)) {
             p.nfeId = null;
             p.nfeNumero = null;
+            p.notaFiscalEmitida = false;
+            p.ultimaModificacaoMs = Date.now();
           }
         });
       }
@@ -29838,12 +29322,15 @@
     }
 
     db.notasFiscais = db.notasFiscais.filter(n => n.id !== nfe.id && n.numero !== nfe.numero);
+    registrarExclusaoDb(nfe.id, nfe.numero != null ? `num:${nfe.numero}` : null);
 
     if (Array.isArray(db.pedidos)) {
       db.pedidos.forEach(p => {
         if (p.nfeId === nfe.id || p.nfeNumero === nfe.numero) {
           p.nfeId = null;
           p.nfeNumero = null;
+          p.notaFiscalEmitida = false;
+          p.ultimaModificacaoMs = Date.now();
         }
       });
     }
@@ -29931,7 +29418,7 @@
                 <div>
                   <label class="form-label" style="font-size: 11px;">Senha do Certificado A1</label>
                   <div style="position: relative;">
-                    <input type="password" id="cfgFiscalSenhaCert" name="cert_pass_nfe_no_autofill" autocomplete="new-password" class="form-input text-mono" placeholder="Senha do .pfx" value="${cfg.certificadoA1?.senha || 'nino230601'}" style="font-size: 11.5px; padding-right: 32px;">
+                    <input type="password" id="cfgFiscalSenhaCert" name="cert_pass_nfe_no_autofill" autocomplete="new-password" class="form-input text-mono" placeholder="Senha do .pfx" value="${cfg.certificadoA1?.senha || ''}" style="font-size: 11.5px; padding-right: 32px;">
                     <button type="button" id="btnToggleSenhaCert" style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: transparent; border: none; cursor: pointer; color: #64748b; font-size: 12px;" title="Mostrar/Ocultar Senha">👁️</button>
                   </div>
                 </div>
@@ -30203,8 +29690,7 @@
       if (senhaInformada) {
         cfg.certificadoA1.senhaSalva = true;
         cfg.certificadoA1.senha = senhaInformada;
-      } else if (!cfg.certificadoA1.senha) {
-        cfg.certificadoA1.senha = 'nino230601';
+      } else if (cfg.certificadoA1.senha) {
         cfg.certificadoA1.senhaSalva = true;
       }
 
@@ -31358,6 +30844,7 @@
               novaNfe.statusSefaz = 'rejeitada';
               novaNfe.motivoRejeicao = msgErroSefaz;
               novaNfe.eventosSefaz = Array.isArray(resTS.eventos) ? resTS.eventos : [];
+              novaNfe.ultimaModificacaoMs = Date.now();
 
               if (!Array.isArray(db.notasFiscais)) db.notasFiscais = [];
               const jaExisteRej = db.notasFiscais.findIndex(n => n.nfeioId === resTS.nfeioId || (resTS.numero && Number(n.numero) === Number(resTS.numero)));
@@ -31402,6 +30889,7 @@
         }
 
         if (!Array.isArray(db.notasFiscais)) db.notasFiscais = [];
+        novaNfe.ultimaModificacaoMs = Date.now();
         db.notasFiscais.unshift(novaNfe);
         const numFinalNova = parseInt(novaNfe.numero, 10) || numNfe;
         db.configFiscal.proximoNumero = Math.max(numNfe + 1, numFinalNova + 1, 46);
@@ -31409,6 +30897,8 @@
         if (pedObj) {
           pedObj.nfeId = novaNfe.id;
           pedObj.nfeNumero = novaNfe.numero;
+          pedObj.notaFiscalEmitida = true;
+          pedObj.ultimaModificacaoMs = Date.now();
         }
 
         salvarEstado(true);
@@ -31525,9 +31015,15 @@
           if (res.danfeUrl) nfe.danfeUrl = res.danfeUrl;
           if (res.xmlUrl) nfe.xmlUrl = res.xmlUrl;
           nfe.statusSefaz = 'autorizada';
+          nfe.ultimaModificacaoMs = Date.now();
           if (nfe.pedidoNumero) {
             const ped = (db.pedidos || []).find(p => String(p.numero) === String(nfe.pedidoNumero) || p.id === nfe.pedidoId);
-            if (ped) ped.nfeNumero = nfe.numero;
+            if (ped) {
+              ped.nfeNumero = nfe.numero;
+              ped.nfeId = nfe.id;
+              ped.notaFiscalEmitida = true;
+              ped.ultimaModificacaoMs = Date.now();
+            }
           }
           const numFinal = parseInt(nfe.numero, 10) || 0;
           if (numFinal > 0) {
@@ -31631,7 +31127,8 @@
           dataVencimento: hojeIso,
           recorrencia: 'Única',
           formaPagamentoPrevista: 'Frete / Logística',
-          status: jaDespachado ? 'Pago' : 'Pendente'
+          status: jaDespachado ? 'Pago' : 'Pendente',
+          ultimaModificacaoMs: Date.now()
         });
       } else {
         despEx.valor = valorFrete;
@@ -31639,6 +31136,7 @@
         despEx.fornecedorFavorecido = transpNome;
         despEx.descricao = `Frete Envio Pedido #${p.numero} (${transpNome})`;
         if (jaDespachado) despEx.status = 'Pago';
+        despEx.ultimaModificacaoMs = Date.now();
       }
 
       const lanEx = db.lancamentosFinanceiros.find(l => l.id === idLan);
@@ -31654,14 +31152,21 @@
           valor: valorFrete,
           data: hojeIso,
           status: jaDespachado ? 'Pago' : 'Pendente',
-          origem: 'Envios & Etiquetas'
+          origem: 'Envios & Etiquetas',
+          ultimaModificacaoMs: Date.now()
         });
       } else {
         lanEx.valor = valorFrete;
         lanEx.descricao = `Frete Envio Pedido #${p.numero} (${transpNome})`;
         if (jaDespachado) lanEx.status = 'Pago';
+        lanEx.ultimaModificacaoMs = Date.now();
       }
     } else {
+      const idsFreteRemovidos = [
+        ...(db.despesasFixas.some(d => d.id === idDesp && d.status !== 'Pago') ? [idDesp] : []),
+        ...(db.lancamentosFinanceiros.some(l => l.id === idLan && l.status !== 'Pago') ? [idLan] : [])
+      ];
+      if (idsFreteRemovidos.length > 0) registrarExclusaoDb(idsFreteRemovidos);
       db.despesasFixas = db.despesasFixas.filter(d => !(d.id === idDesp && d.status !== 'Pago'));
       db.lancamentosFinanceiros = db.lancamentosFinanceiros.filter(l => !(l.id === idLan && l.status !== 'Pago'));
     }
@@ -31674,6 +31179,7 @@
       nfeVinc.codigoRastreio = p.codigoRastreio || nfeVinc.codigoRastreio || '';
       if (!nfeVinc.totais) nfeVinc.totais = {};
       nfeVinc.totais.valorFrete = valorFrete;
+      nfeVinc.ultimaModificacaoMs = Date.now();
     }
   }
 
@@ -32042,6 +31548,8 @@
     modalEl.querySelectorAll('.btn-rem-tr').forEach(btn => {
       btn.addEventListener('click', () => {
         const idx = parseInt(btn.getAttribute('data-idx'), 10);
+        const trRemovida = db.transportadoras[idx];
+        if (trRemovida && trRemovida.id) registrarExclusaoDb(trRemovida.id);
         db.transportadoras.splice(idx, 1);
         salvarEstado(true);
         fecharModal(modalEl);
@@ -36713,6 +36221,7 @@
       if (Array.isArray(db.estoque)) {
         db.estoque.forEach(i => i.saldoAtual = 0);
       }
+      const empresaIdPreservado = db.empresa?.nfeioCompanyId || db.configFiscal?.nfeioCompanyId || "";
       db.empresa = {
         razaoSocial: "PACIFIC WAVE COMPANY LTDA",
         nomeFantasia: "Prime Uniformes",
@@ -36728,7 +36237,7 @@
         cidade: "Itajaí",
         uf: "SC",
         cep: "88309-677",
-        nfeioCompanyId: "b8ac27d9851944a8baa5ad0c134d08f9"
+        nfeioCompanyId: empresaIdPreservado
       };
       if (!db.configFiscal) db.configFiscal = {};
       db.configFiscal.proximoNumero = 1;
@@ -36740,7 +36249,7 @@
       db.configFiscal.cfopInterestadualPadrao = '6101';
       db.configFiscal.csosnPadrao = '102';
       db.configFiscal.emailContador = 'comercial@pacificwave.com.br';
-      db.configFiscal.nfeioCompanyId = 'b8ac27d9851944a8baa5ad0c134d08f9';
+      db.configFiscal.nfeioCompanyId = empresaIdPreservado;
       delete db.primeResetProducaoDefinitivo;
 
       try {

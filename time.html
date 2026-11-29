@@ -547,6 +547,7 @@
       const tipoParam = (urlParams.get('tipo') || 'corporativo').toLowerCase();
       const tenantIdParam = urlParams.get('t') || urlParams.get('tenant') || 'default';
       const zapFabricaParam = urlParams.get('tel') || urlParams.get('zap') || '11987654321';
+      const codigoValidacaoParam = (urlParams.get('code') || urlParams.get('codigo') || urlParams.get('token') || '').trim();
 
       let atletas = [];
 
@@ -879,50 +880,13 @@
         }
       };
 
-      function sincronizarComErp(atletasConfirmados, totalPecas, gradeCalculada, codigoValidacao) {
-        // 1. Atualiza no banco local apenas do tenant especifico (sem vazar para outras empresas)
-        if (tenantIdParam && tenantIdParam !== 'default') {
-          const k = `texfy_erp_tenant_${tenantIdParam}`;
-          try {
-            const raw = localStorage.getItem(k);
-            if (raw) {
-              const dbLocal = JSON.parse(raw);
-              if (dbLocal && Array.isArray(dbLocal.pedidos)) {
-                const ped = dbLocal.pedidos.find(p => 
-                  p.id === pedidoIdParam || 
-                  (p.numero != null && p.numero.toString() === pedidoIdParam.replace('PED-', '').replace('ORC-', ''))
-                );
-                if (ped) {
-                  ped.jogadores = atletasConfirmados;
-                  ped.grade = gradeCalculada;
-                  ped.quantidadeTotal = totalPecas;
-                  if (Array.isArray(ped.itens) && ped.itens.length === 1) {
-                    ped.itens[0].grade = gradeCalculada;
-                  }
-                  ped.status = 'Entrada Pendente';
-                  ped.etapaProducao = 'Quarentena';
-                  ped.etapaAtual = 'Quarentena';
-                  ped.origemEntrada = 'preenchido_cliente';
-                  ped.dataPreenchimentoCliente = new Date().toISOString();
-                  ped.codigoValidacao = codigoValidacao;
-                  localStorage.setItem(k, JSON.stringify(dbLocal));
-                }
-              }
-            }
-          } catch (e) {
-            console.warn('Erro ao atualizar banco local do ERP:', e);
-          }
-        }
+      async function sincronizarComErp(atletasConfirmados, totalPecas, gradeCalculada, codigoValidacao) {
+        const codigoEnvio = codigoValidacaoParam || codigoValidacao || '';
 
-        // 2. Notifica abas do ERP abertas no mesmo navegador
-        try {
-          window.dispatchEvent(new Event('storage'));
-        } catch (e) {}
-
-        // 3. Sincronização em Nuvem via Gateway Blindado (/api/erp-security) com tenant obrigatorio
+        // 1. Sincronização obrigatória em Nuvem via Gateway Blindado (/api/erp-security)
         if (tenantIdParam && tenantIdParam !== 'default') {
           try {
-            fetch('/api/erp-security', {
+            const resp = await fetch('/api/erp-security', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -932,17 +896,74 @@
                 atletas: atletasConfirmados,
                 grade: gradeCalculada,
                 quantidadeTotal: totalPecas,
-                codigoValidacao: codigoValidacao
+                codigoValidacao: codigoEnvio
               })
-            }).catch(err => console.warn('Gateway sync background:', err));
+            });
+            const resJson = await resp.json().catch(() => ({}));
+            if (!resp.ok || !resJson.sucesso) {
+              return {
+                sucesso: false,
+                erro: resJson.erro || 'Não foi possível enviar a relação. Link inválido ou pedido já bloqueado pela fábrica.'
+              };
+            }
           } catch (errCloud) {
-            console.warn('Falha silenciosa na nuvem:', errCloud);
+            console.warn('Falha na nuvem:', errCloud);
+            return {
+              sucesso: false,
+              erro: 'Falha de conexão ao enviar sua lista para a fábrica. Tente novamente.'
+            };
           }
         }
+
+        // 2. Atualiza no banco local apenas se o pedido ainda estiver editável (nunca regredir produção/faturado)
+        if (tenantIdParam && tenantIdParam !== 'default') {
+          const k = `texfy_erp_tenant_${tenantIdParam}`;
+          try {
+            const raw = localStorage.getItem(k);
+            if (raw) {
+              const dbLocal = JSON.parse(raw);
+              if (dbLocal && Array.isArray(dbLocal.pedidos)) {
+                const ped = dbLocal.pedidos.find(p =>
+                  p.id === pedidoIdParam ||
+                  (p.numero != null && p.numero.toString() === pedidoIdParam.replace('PED-', '').replace('ORC-', ''))
+                );
+                if (ped) {
+                  const stNorm = String(ped.status || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                  const podeEditarLocal = !ped.notaFiscalEmitida && !ped.nfeId && !ped.nfeNumero &&
+                    ['', 'aguardando cliente', 'entrada pendente', 'orcamento', 'rascunho', 'quarentena'].includes(stNorm);
+                  if (podeEditarLocal) {
+                    ped.jogadores = atletasConfirmados;
+                    ped.grade = gradeCalculada;
+                    ped.quantidadeTotal = totalPecas;
+                    if (Array.isArray(ped.itens) && ped.itens.length === 1) {
+                      ped.itens[0].grade = gradeCalculada;
+                    }
+                    if (!stNorm || stNorm === 'aguardando cliente' || stNorm === 'orcamento' || stNorm === 'rascunho') {
+                      ped.status = 'Entrada Pendente';
+                    }
+                    ped.origemEntrada = 'preenchido_cliente';
+                    ped.dataPreenchimentoCliente = new Date().toISOString();
+                    ped.ultimaModificacaoMs = Date.now();
+                    localStorage.setItem(k, JSON.stringify(dbLocal));
+                  }
+                }
+              }
+            }
+          } catch (e) {
+            console.warn('Erro ao atualizar banco local do ERP:', e);
+          }
+        }
+
+        // 3. Notifica abas do ERP abertas no mesmo navegador
+        try {
+          window.dispatchEvent(new Event('storage'));
+        } catch (e) {}
+
+        return { sucesso: true };
       }
 
       // Finalizar Confirmação
-      document.getElementById('btnFinalizarConfirmacao').onclick = () => {
+      document.getElementById('btnFinalizarConfirmacao').onclick = async () => {
         if (atletas.length === 0) {
           alert('Por favor, adicione pelo menos uma pessoa/peça.');
           return;
@@ -957,8 +978,8 @@
 
         salvarLocal();
 
-        // Gera código de validação
-        const hash = (tipoParam === 'time' ? 'TIM-' : 'UNI-') + Math.floor(1000 + Math.random() * 9000);
+        // Código de validação do link ou protocolo visual de recibo
+        const hash = codigoValidacaoParam || ((tipoParam === 'time' ? 'TIM-' : 'UNI-') + Math.floor(1000 + Math.random() * 9000));
         const totalPecasGeral = atletas.reduce((s, a) => s + Math.max(1, parseInt(a.quantidade || 1, 10)), 0);
 
         // Calcula a nova grade somando as quantidades de cada tamanho
@@ -970,7 +991,11 @@
         });
 
         // Sincroniza diretamente com o banco de dados do ERP
-        sincronizarComErp(atletas, totalPecasGeral, gradeCalculada, hash);
+        const syncResult = await sincronizarComErp(atletas, totalPecasGeral, gradeCalculada, codigoValidacaoParam);
+        if (!syncResult || !syncResult.sucesso) {
+          alert(`⚠️ ${syncResult?.erro || 'Não foi possível confirmar sua lista no servidor.'}`);
+          return;
+        }
 
         document.getElementById('sucessoPedidoId').textContent = `#${pedidoIdParam.replace('PED-', '').replace('ORC-', '')}`;
         document.getElementById('sucessoClienteNome').textContent = clienteParam;

@@ -9,6 +9,8 @@ whatsapp-bridge/*.png
 scratch/
 .env
 *.env
+.env*
+!.env.example
 __pycache__/
 *.mp3
 phone_*.png

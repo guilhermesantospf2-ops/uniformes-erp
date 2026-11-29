@@ -40,12 +40,18 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    // Blindagem de Segurança: Validação de Assinatura / Token Secreto Cakto
-    const secretEsperado = process.env.CAKTO_WEBHOOK_SECRET || process.env.WEBHOOK_SECRET;
-    const secretRecebido = payload.secret || req.headers['x-cakto-secret'] || req.headers['x-webhook-secret'] || (req.query && req.query.secret);
-    if (secretEsperado && secretRecebido !== secretEsperado) {
-      console.warn('[Cakto Webhook] Requisição rejeitada: token secreto inválido.');
-      return res.status(401).json({ error: 'Unauthorized: Invalid webhook secret' });
+    // Blindagem de Segurança: Validação obrigatória de Assinatura / Token Secreto Cakto
+    const crypto = require('crypto');
+    const secretEsperado = String(process.env.CAKTO_WEBHOOK_SECRET || process.env.WEBHOOK_SECRET || '').trim();
+    const secretRecebido = String(payload.secret || req.headers['x-cakto-secret'] || req.headers['x-webhook-secret'] || (req.query && req.query.secret) || '').trim();
+    const bufEsperado = Buffer.from(secretEsperado, 'utf8');
+    const bufRecebido = Buffer.from(secretRecebido, 'utf8');
+    const secretValido = Boolean(secretEsperado) &&
+      bufEsperado.length === bufRecebido.length &&
+      crypto.timingSafeEqual(bufEsperado, bufRecebido);
+    if (!secretValido) {
+      console.warn('[Cakto Webhook] Requisição rejeitada: token secreto ausente ou inválido.');
+      return res.status(401).json({ error: 'Unauthorized: Invalid or missing webhook secret' });
     }
 
     console.log('[Cakto Webhook] Evento recebido:', JSON.stringify(payload, null, 2));
@@ -68,7 +74,6 @@ module.exports = async function handler(req, res) {
     }
 
     // Gera um token criptograficamente seguro e aleatório para a ativação do cliente
-    const crypto = require('crypto');
     const randomHex = crypto.randomBytes(8).toString('hex');
     const token = 'texfy_' + randomHex;
 
@@ -103,42 +108,93 @@ module.exports = async function handler(req, res) {
       try {
         const fetch = global.fetch || require('node-fetch');
         const cleanEmail = (email || '').toLowerCase().trim();
-        const tenantHash = crypto.createHash('sha256').update('tenant_texfy_' + cleanEmail).digest('hex').substring(0, 24);
-        const tenantId = 'tenant_' + tenantHash;
-
-        // 1. Grava diretamente em erp_tenants para liberar primeiro acesso
-        const empNova = {
-          razaoSocial: nome || 'Minha Confecção',
-          nomeFantasia: nome || 'Minha Confecção',
-          email: cleanEmail,
-          telefone: phone,
-          plano: diasAcesso === 365 ? 'anual' : 'mensal',
-          statusAssinatura: isPaid ? 'ativa' : 'pendente',
-          dataVencimento: dataVencimento.toISOString(),
-          gateway: 'cakto',
-          auth: {
-            email: cleanEmail,
-            nomeResponsavel: nome || 'Administrador',
-            whatsapp: phone,
-            precisaTrocarSenha: true
-          }
+        const modernHash = crypto.createHash('sha256').update('tenant_texfy_' + cleanEmail).digest('hex').substring(0, 24);
+        const modernTenantId = 'tenant_' + modernHash;
+        const legacyHash = crypto.createHash('sha256').update('tenant_bravvi_' + cleanEmail).digest('hex').substring(0, 24);
+        const legacyTenantId = 'tenant_' + legacyHash;
+        const authHeaders = {
+          'Content-Type': 'application/json',
+          'apikey': supabaseKey,
+          'Authorization': `Bearer ${supabaseKey}`
         };
 
-        await fetch(`${supabaseUrl}/rest/v1/erp_tenants`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'apikey': supabaseKey,
-            'Authorization': `Bearer ${supabaseKey}`,
-            'Prefer': 'resolution=merge-duplicates'
-          },
-          body: JSON.stringify({
-            tenant_id: tenantId,
-            empresa: empNova,
-            db: {},
-            ultima_atualizacao_ms: Date.now()
-          })
-        });
+        // Busca tenant existente por tenant_id moderno, legado ou empresa->>email antes de gravar
+        let existingRow = null;
+        const lookupUrls = [
+          `${supabaseUrl}/rest/v1/erp_tenants?tenant_id=eq.${encodeURIComponent(modernTenantId)}&select=tenant_id,empresa`,
+          `${supabaseUrl}/rest/v1/erp_tenants?tenant_id=eq.${encodeURIComponent(legacyTenantId)}&select=tenant_id,empresa`,
+          `${supabaseUrl}/rest/v1/erp_tenants?empresa->>email=eq.${encodeURIComponent(cleanEmail)}&select=tenant_id,empresa`
+        ];
+        for (const lookupUrl of lookupUrls) {
+          const lookupRes = await fetch(lookupUrl, { headers: authHeaders });
+          if (lookupRes.ok) {
+            const rows = await lookupRes.json().catch(() => []);
+            if (Array.isArray(rows) && rows.length > 0 && rows[0].tenant_id) {
+              existingRow = rows[0];
+              break;
+            }
+          }
+        }
+
+        let targetTenantId = modernTenantId;
+        const planoAtual = diasAcesso === 365 ? 'anual' : 'mensal';
+        const statusAssinaturaAtual = isPaid ? 'ativa' : 'pendente';
+
+        if (existingRow) {
+          // Renovação / Recompra: faz apenas PATCH preservando 100% do db, empresa e auth.hash existentes
+          targetTenantId = existingRow.tenant_id;
+          const empresaAtualizada = {
+            ...(existingRow.empresa || {}),
+            plano: planoAtual,
+            statusAssinatura: statusAssinaturaAtual,
+            dataVencimento: dataVencimento.toISOString(),
+            gateway: 'cakto',
+            bloqueadoManual: false
+          };
+
+          await fetch(`${supabaseUrl}/rest/v1/erp_tenants?tenant_id=eq.${encodeURIComponent(targetTenantId)}`, {
+            method: 'PATCH',
+            headers: authHeaders,
+            body: JSON.stringify({
+              empresa: empresaAtualizada,
+              ultima_atualizacao_ms: Date.now(),
+              updated_at: new Date().toISOString()
+            })
+          });
+        } else {
+          // Cliente novo: cria registro inicial sem merge-duplicates para impedir overwrite em corrida
+          const empNova = {
+            razaoSocial: nome || 'Minha Confecção',
+            nomeFantasia: nome || 'Minha Confecção',
+            email: cleanEmail,
+            telefone: phone,
+            plano: planoAtual,
+            statusAssinatura: statusAssinaturaAtual,
+            dataVencimento: dataVencimento.toISOString(),
+            gateway: 'cakto',
+            auth: {
+              email: cleanEmail,
+              nomeResponsavel: nome || 'Administrador',
+              whatsapp: phone,
+              precisaTrocarSenha: true
+            }
+          };
+
+          await fetch(`${supabaseUrl}/rest/v1/erp_tenants`, {
+            method: 'POST',
+            headers: {
+              ...authHeaders,
+              'Prefer': 'return=minimal'
+            },
+            body: JSON.stringify({
+              tenant_id: targetTenantId,
+              empresa: empNova,
+              db: { pedidos: [] },
+              ultima_atualizacao_ms: Date.now(),
+              updated_at: new Date().toISOString()
+            })
+          });
+        }
 
         // 2. Grava o token em erp_tokens
         try {
@@ -150,7 +206,7 @@ module.exports = async function handler(req, res) {
               'Authorization': `Bearer ${supabaseKey}`,
               'Prefer': 'resolution=merge-duplicates'
             },
-            body: JSON.stringify({ ...registro, tenant_id: tenantId })
+            body: JSON.stringify({ ...registro, tenant_id: targetTenantId })
           });
         } catch(eTok) {}
 
@@ -165,11 +221,11 @@ module.exports = async function handler(req, res) {
               'Prefer': 'resolution=merge-duplicates'
             },
             body: JSON.stringify({
-              tenant_id: tenantId,
+              tenant_id: targetTenantId,
               email: cleanEmail,
               whatsapp: phone,
-              plano: diasAcesso === 365 ? 'anual' : 'mensal',
-              status: isPaid ? 'ativa' : 'pendente',
+              plano: planoAtual,
+              status: statusAssinaturaAtual,
               valor: valor,
               data_inicio: new Date().toISOString(),
               data_vencimento: dataVencimento.toISOString(),

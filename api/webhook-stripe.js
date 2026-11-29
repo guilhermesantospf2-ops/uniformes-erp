@@ -6,7 +6,49 @@
 
 const crypto = require('crypto');
 
-module.exports = async function handler(req, res) {
+function readRawBody(req) {
+  return new Promise((resolve, reject) => {
+    if (typeof req.body === 'string') return resolve(req.body);
+    if (Buffer.isBuffer(req.body)) return resolve(req.body.toString('utf8'));
+    const chunks = [];
+    req.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function verifyStripeSignature(rawBody, sigHeader, secret) {
+  if (!rawBody || !sigHeader || typeof sigHeader !== 'string' || !secret) return false;
+  const parts = sigHeader.split(',').map(p => p.trim()).filter(Boolean);
+  let timestamp = '';
+  const signatures = [];
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k === 't' && !timestamp) timestamp = v;
+    if (k === 'v1' && v) signatures.push(v);
+  }
+  const tsNum = Number(timestamp);
+  if (!timestamp || !Number.isFinite(tsNum) || signatures.length === 0) return false;
+
+  const ageSeconds = Math.abs(Math.floor(Date.now() / 1000) - tsNum);
+  if (ageSeconds > 300) return false;
+
+  const expectedHex = crypto
+    .createHmac('sha256', secret)
+    .update(`${timestamp}.${rawBody}`, 'utf8')
+    .digest('hex');
+  const expectedBuf = Buffer.from(expectedHex, 'utf8');
+
+  return signatures.some(sig => {
+    const sigBuf = Buffer.from(sig, 'utf8');
+    return sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
+  });
+}
+
+async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Credentials', true);
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
@@ -33,13 +75,22 @@ module.exports = async function handler(req, res) {
   }
 
   try {
-    let payload = req.body || {};
-    if (typeof payload === 'string') {
-      try {
-        payload = JSON.parse(payload);
-      } catch (e) {
-        payload = {};
-      }
+    const stripeSecret = (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+    if (!stripeSecret) {
+      return res.status(401).json({ error: 'STRIPE_WEBHOOK_SECRET não configurado no servidor.' });
+    }
+
+    const rawBody = await readRawBody(req);
+    const stripeSignature = req.headers['stripe-signature'];
+    if (!verifyStripeSignature(rawBody, stripeSignature, stripeSecret)) {
+      return res.status(401).json({ error: 'Assinatura Stripe-Signature ausente ou inválida.' });
+    }
+
+    let payload = {};
+    try {
+      payload = JSON.parse(rawBody);
+    } catch (e) {
+      return res.status(400).json({ error: 'JSON inválido no corpo do webhook Stripe.' });
     }
 
     const eventType = String(payload.type || '').toLowerCase();
@@ -86,8 +137,12 @@ module.exports = async function handler(req, res) {
     const tenantHash = crypto.createHash('sha256').update('tenant_texfy_' + email).digest('hex').substring(0, 24);
     const tenantId = 'tenant_' + tenantHash;
 
-    const supabaseUrl = process.env.SUPABASE_URL || 'https://nrhygqygcfjyniogjegq.supabase.co';
-    const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+    const supabaseUrl = (process.env.SUPABASE_URL || '').trim();
+    const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+
+    if (!supabaseUrl || !supabaseKey) {
+      return res.status(500).json({ error: 'Configuração do Supabase (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY) ausente no servidor.' });
+    }
 
     if (supabaseUrl && supabaseKey) {
       const fetchFn = global.fetch || require('node-fetch');
@@ -111,9 +166,9 @@ module.exports = async function handler(req, res) {
         }
       };
 
-      // 1. Provisiona o tenant no Supabase se ainda não existir (ou preserva dados se já existir)
+      // 1. Provisiona o tenant no Supabase se ainda não existir (ou faz PATCH apenas da assinatura se já existir)
       const existingRes = await fetchFn(
-        `${supabaseUrl}/rest/v1/erp_tenants?tenant_id=eq.${encodeURIComponent(tenantId)}&select=tenant_id,empresa,db`,
+        `${supabaseUrl}/rest/v1/erp_tenants?tenant_id=eq.${encodeURIComponent(tenantId)}&select=tenant_id,empresa`,
         {
           headers: {
             apikey: supabaseKey,
@@ -124,22 +179,46 @@ module.exports = async function handler(req, res) {
       const existingRows = await existingRes.json().catch(() => []);
       const existingRow = Array.isArray(existingRows) && existingRows.length > 0 ? existingRows[0] : null;
 
-      await fetchFn(`${supabaseUrl}/rest/v1/erp_tenants`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: supabaseKey,
-          Authorization: `Bearer ${supabaseKey}`,
-          Prefer: 'resolution=merge-duplicates'
-        },
-        body: JSON.stringify({
-          tenant_id: tenantId,
-          empresa: existingRow && existingRow.empresa ? { ...existingRow.empresa, statusAssinatura: 'ativa', dataVencimento: dataVencimento.toISOString() } : empNova,
-          db: existingRow && existingRow.db ? existingRow.db : { pedidos: [] },
-          ultima_atualizacao_ms: Date.now(),
-          versao_erp: '8.5.0_BLINDADO'
-        })
-      });
+      if (existingRow) {
+        const empresaPatch = {
+          ...(existingRow.empresa || {}),
+          statusAssinatura: 'ativa',
+          plano: diasAcesso === 365 ? 'anual' : (existingRow.empresa?.plano || 'mensal'),
+          dataVencimento: dataVencimento.toISOString(),
+          gateway: 'stripe_usd'
+        };
+        await fetchFn(`${supabaseUrl}/rest/v1/erp_tenants?tenant_id=eq.${encodeURIComponent(tenantId)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: supabaseKey,
+            Authorization: `Bearer ${supabaseKey}`,
+            Prefer: 'return=minimal'
+          },
+          body: JSON.stringify({
+            empresa: empresaPatch,
+            ultima_atualizacao_ms: Date.now(),
+            updated_at: new Date().toISOString()
+          })
+        });
+      } else {
+        await fetchFn(`${supabaseUrl}/rest/v1/erp_tenants`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: supabaseKey,
+            Authorization: `Bearer ${supabaseKey}`,
+            Prefer: 'return=minimal'
+          },
+          body: JSON.stringify({
+            tenant_id: tenantId,
+            empresa: empNova,
+            db: { pedidos: [] },
+            ultima_atualizacao_ms: Date.now(),
+            versao_erp: '8.5.0_BLINDADO'
+          })
+        });
+      }
 
       // 2. Grava token em erp_tokens
       await fetchFn(`${supabaseUrl}/rest/v1/erp_tokens`, {
@@ -200,5 +279,12 @@ module.exports = async function handler(req, res) {
   } catch (err) {
     console.error('[Stripe Webhook] Erro:', err);
     return res.status(200).json({ received: true, error: err.message });
+  }
+}
+
+module.exports = handler;
+module.exports.config = {
+  api: {
+    bodyParser: false
   }
 };

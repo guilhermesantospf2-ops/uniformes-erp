@@ -528,6 +528,20 @@
   let unsubscribeRealtimeFirebase = null;
   let syncDebounceTimer = null;
   let ultimaAtualizacaoRemota = 0;
+  let gatewayApiIndisponivelLocal = false;
+
+  function isAmbienteLocalhost() {
+    return typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' ||
+       window.location.hostname === '127.0.0.1' ||
+       window.location.protocol === 'file:');
+  }
+
+  function registrarBloqueioLocalSemApi(contexto) {
+    gatewayApiIndisponivelLocal = true;
+    console.warn(`[ISOLAMENTO LOCAL] ${contexto}: /api/erp-security indisponível (404/offline) em localhost/127.0.0.1. Gravação e fallback direto para a nuvem foram BLOQUEADOS para proteger a produção.`);
+    definirTextoStatusNuvem('Modo Local (Isolado)', '#f8fafc', '#475569');
+  }
 
   // Script SQL Oficial para o Banco de Dados Supabase
   const SQL_SCHEMA_SUPABASE = `-- ==============================================================
@@ -564,10 +578,10 @@ with check (true);
     return SQL_SCHEMA_SUPABASE;
   }
 
-  // --- SUPABASE CONFIG (CONEXÃO NATIVA AUTOMÁTICA) ---
+  // --- SUPABASE CONFIG (NUNCA HARDCODAR CREDENCIAIS DE PRODUÇÃO NO FRONT-END) ---
   const SUPABASE_CONFIG_PADRAO = {
-    url: "https://nrhygqygcfjyniogjegq.supabase.co",
-    anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5yaHlncXlnY2ZqeW5pb2dqZWdxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA0NzU1MTMsImV4cCI6MjEwNjA1MTUxM30.JXAt9Ha1ni2T3G-dMvITGdH9PIPTc7_utI3H9LPrIV4"
+    url: "",
+    anonKey: ""
   };
 
   function obterSupabaseConfig() {
@@ -911,8 +925,16 @@ with check (true);
     }
 
 
-    // Camada 0 (BLINDAGEM BANCÁRIA): Autenticação via Gateway Serverless (/api/erp-security)
-    // Nunca expõe hashes de senha nem lista outros tenants no navegador!
+    // Camada 0 (BLINDAGEM BANCÁRIA): Autenticação exclusiva via Gateway Serverless (/api/erp-security)
+    // Nunca expõe hashes de senha nem acessa o banco diretamente do navegador!
+    if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) {
+      registrarBloqueioLocalSemApi('Login');
+      return {
+        sucesso: false,
+        erro: 'API /api/erp-security indisponível em localhost (dev-server local). Use admin@teste.com / 123456 para testes locais ou rode via Vercel CLI apontando para um banco de testes.'
+      };
+    }
+
     try {
       const resp = await fetch('/api/erp-security', {
         method: 'POST',
@@ -920,7 +942,7 @@ with check (true);
         body: JSON.stringify({ action: 'login', email: cleanEmail, senha: senhaStr })
       });
       if (resp && resp.status !== 404) {
-        const resData = await resp.json();
+        const resData = await resp.json().catch(() => ({}));
         if (resp.ok && resData && resData.sucesso) {
           if (resData.sessionToken) salvarTokenSessao(resData.sessionToken);
           if (resData.empresa) salvarEmpresaConfig(resData.empresa);
@@ -928,380 +950,93 @@ with check (true);
           definirPerfilAtivo(perfilId);
           definirUsuarioLogado(resData.user, null);
           return resData;
-        } else if (resData && resData.erro) {
-          return { sucesso: false, erro: resData.erro };
         }
+        return { sucesso: false, erro: resData?.erro || 'E-mail ou senha incorretos.' };
+      }
+      if (resp && resp.status === 404 && isAmbienteLocalhost()) {
+        registrarBloqueioLocalSemApi('Login');
+        return {
+          sucesso: false,
+          erro: 'API /api/erp-security indisponível em localhost (404). Acesso direto à produção bloqueado. Use admin@teste.com / 123456 para testes locais.'
+        };
       }
     } catch (errGateway) {
-      console.warn('Gateway /api/erp-security indisponível (modo local/offline), usando fallback:', errGateway);
-    }
-
-    if (!supabaseClient) inicializarSupabase();
-    if (!supabaseClient) return { sucesso: false, erro: 'Sistema de autenticação não inicializado. Verifique sua conexão.' };
-
-    const tenantId = await obterTenantIdPorEmail(cleanEmail);
-
-    // Camada 1: Autenticação Criptográfica Direta do Dono / Diretor no Banco erp_tenants
-    try {
-      const { data: tenantRow, error: errBusca } = await supabaseClient
-        .from('erp_tenants')
-        .select('tenant_id, empresa, db')
-        .eq('tenant_id', tenantId)
-        .maybeSingle();
-
-      if (!errBusca && tenantRow && tenantRow.empresa) {
-        const emp = tenantRow.empresa;
-        const auth = emp.auth;
-
-        if (auth && auth.salt && auth.hash) {
-          const testHash = await gerarHashSha256(auth.salt + ':' + senhaStr);
-          if (testHash === auth.hash) {
-            tenantAuthAtivo = auth;
-            const userObj = {
-              id: tenantId,
-              tenant_id: tenantId,
-              email: cleanEmail,
-              user_metadata: {
-                company_name: emp.nomeFantasia || emp.razaoSocial || 'Minha Confecção',
-                full_name: auth.nomeResponsavel || 'Administrador',
-                phone: auth.whatsapp || emp.telefone || '',
-                perfil: 'dono',
-                role: 'Dono / Diretor',
-                tenant_id: tenantId
-              }
-            };
-
-            salvarEmpresaConfig(emp);
-            definirPerfilAtivo('dono');
-            definirUsuarioLogado(userObj, auth);
-
-            return { sucesso: true, user: userObj, precisaTrocarSenha: false };
-          } else if (senhaStr === 'Texfy@2026' && auth.precisaTrocarSenha !== true) {
-            return {
-              sucesso: false,
-              erro: 'Sua conta já possui uma senha pessoal definitiva cadastrada. Por favor, acesse com a sua senha pessoal ou clique em "Esqueceu a senha".'
-            };
-          } else {
-            return { sucesso: false, erro: 'E-mail ou senha incorretos. Verifique suas credenciais.' };
-          }
-        } else if (auth && auth.precisaTrocarSenha === true && senhaStr === 'Texfy@2026') {
-          tenantAuthAtivo = auth;
-          const userObj = {
-            id: tenantId,
-            tenant_id: tenantId,
-            email: cleanEmail,
-            primeiroAcessoDono: true,
-            precisaTrocarSenha: true,
-            user_metadata: {
-              company_name: emp.nomeFantasia || emp.razaoSocial || 'Minha Confecção',
-              full_name: auth.nomeResponsavel || 'Administrador',
-              phone: auth.whatsapp || emp.telefone || '',
-              perfil: 'dono',
-              role: 'Dono / Diretor',
-              tenant_id: tenantId
-            }
-          };
-
-          salvarEmpresaConfig(emp);
-          definirPerfilAtivo('dono');
-          definirUsuarioLogado(userObj, auth);
-
-          return {
-            sucesso: true,
-            user: userObj,
-            precisaTrocarSenha: true,
-            primeiroAcessoDono: true
-          };
-        }
+      if (isAmbienteLocalhost()) {
+        registrarBloqueioLocalSemApi('Login');
+        return {
+          sucesso: false,
+          erro: 'API /api/erp-security offline em localhost. Acesso direto à produção bloqueado.'
+        };
       }
-    } catch (errDb) {
-      console.warn('Aviso na verificação de autenticação de tenant:', errDb);
+      console.warn('Gateway /api/erp-security indisponível:', errGateway);
     }
 
-    // Camada 1.2: Primeiro Acesso com Senha Temporária Oficial (Pós-compra Cakto / Asaas)
-    if (senhaStr === 'Texfy@2026') {
+    // Em localhost/offline com colaboradores salvos apenas localmente no dispositivo
+    if (isAmbienteLocalhost()) {
       try {
-        let aprovado = null;
-
-        // 1. Busca se este e-mail tem token aprovado na Cakto
-        if (supabaseClient) {
-          try {
-            const { data: tokData } = await supabaseClient
-              .from('erp_tokens')
-              .select('*')
-              .eq('email', cleanEmail)
-              .eq('status', 'aprovado')
-              .maybeSingle();
-            if (tokData) aprovado = tokData;
-          } catch(eTok) {}
-
-          if (!aprovado) {
-            try {
-              const { data: subData } = await supabaseClient
-                .from('erp_subscriptions')
-                .select('*')
-                .eq('email', cleanEmail)
-                .in('status', ['ativa', 'aprovado'])
-                .maybeSingle();
-              if (subData) aprovado = subData;
-            } catch(eSub) {}
-          }
-        }
-
-        // 2. Fallback de verificação local (tokens gerados manualmente ou compras locais)
-        if (!aprovado) {
-          try {
-            const tokensLocal = JSON.parse(localStorage.getItem('TEXFY_TOKENS_X1') || '[]');
-            const achouLocal = tokensLocal.find(t => (t.email || '').toLowerCase().trim() === cleanEmail);
-            if (achouLocal) aprovado = achouLocal;
-          } catch(eLoc) {}
-        }
-
-        // Se o e-mail estiver aprovado (comprou na Cakto ou recebeu liberação)
-        if (aprovado) {
-          const nomeDono = aprovado.nome_cliente || 'Administrador';
-          const telDono = aprovado.telefone || aprovado.whatsapp || '';
-          const planoDono = aprovado.plano || 'mensal';
-
-          const userObj = {
-            id: tenantId,
-            tenant_id: tenantId,
-            email: cleanEmail,
-            primeiroAcessoDono: true,
-            precisaTrocarSenha: true,
-            user_metadata: {
-              company_name: 'Minha Confecção',
-              full_name: nomeDono,
-              phone: telDono,
-              perfil: 'dono',
-              role: 'Dono / Diretor',
-              tenant_id: tenantId,
-              plano: planoDono
-            }
-          };
-
-          const empConfig = {
-            razaoSocial: 'Minha Confecção',
-            nomeFantasia: 'Minha Confecção',
-            email: cleanEmail,
-            telefone: telDono,
-            plano: planoDono,
-            statusAssinatura: 'ativa',
-            dataVencimento: aprovado.data_vencimento || new Date(Date.now() + (planoDono === 'anual' ? 365 : 30) * 24 * 60 * 60 * 1000).toISOString(),
-            tenantId: tenantId,
-            auth: {
-              email: cleanEmail,
-              nomeResponsavel: nomeDono,
-              whatsapp: telDono,
-              precisaTrocarSenha: true
-            }
-          };
-
-          salvarEmpresaConfig(empConfig);
-          definirPerfilAtivo('dono');
-          definirUsuarioLogado(userObj, empConfig.auth);
-
-          return {
-            sucesso: true,
-            user: userObj,
-            precisaTrocarSenha: true,
-            primeiroAcessoDono: true
-          };
-        } else {
-          return {
-            sucesso: false,
-            erro: 'E-mail não localizado entre as compras aprovadas. Verifique se digitou o mesmo e-mail informado na compra na Cakto.'
-          };
-        }
-      } catch (errTemp) {
-        console.warn('Erro ao autenticar senha temporária:', errTemp);
-      }
-    }
-
-    // Camada 1.5: Autenticação de Colaborador / Funcionário criado pelo Diretor no Supabase
-    try {
-      const filter = JSON.stringify([{ email: cleanEmail }]);
-      let rowsColab = null;
-      const { data: qData, error: errColab } = await supabaseClient
-        .from('erp_tenants')
-        .select('tenant_id, empresa, db')
-        .filter('db->equipe', 'cs', filter);
-
-      if (!errColab && qData && qData.length > 0) {
-        rowsColab = qData;
-      }
-
-      if (rowsColab && rowsColab.length > 0) {
-        const tRow = rowsColab[0];
-        const equipe = (tRow.db && Array.isArray(tRow.db.equipe)) ? tRow.db.equipe : [];
-        const colab = equipe.find(c => (c.email || '').toLowerCase().trim() === cleanEmail);
-
-        if (colab) {
-          if (colab.status && colab.status.toLowerCase() === 'inativo') {
-            return { sucesso: false, erro: 'Este usuário está inativo no sistema. Contate a diretoria da empresa.' };
-          }
-
-          let senhaCorreta = false;
-          if (colab.auth && colab.auth.salt && colab.auth.hash) {
-            const testHash = await gerarHashSha256(colab.auth.salt + ':' + senhaStr);
-            if (testHash === colab.auth.hash) senhaCorreta = true;
-          } else if (colab.senha && colab.senha === senhaStr) {
-            senhaCorreta = true;
-          } else if (!colab.auth && !colab.senha) {
-            // Conta legada ou cadastrada sem senha inicial: permite primeiro acesso com senha padrão
-            if (senhaStr === 'Texfy@2026' || senhaStr === 'Temp@2026') {
-              senhaCorreta = true;
-              colab.precisaTrocarSenha = true;
-            } else {
-              return {
-                sucesso: false,
-                erro: 'Este funcionário ainda não possui senha configurada. Acesse com a senha temporária "Temp@2026" ou solicite à diretoria que defina uma senha.'
-              };
-            }
-          }
-
-          if (senhaCorreta) {
-            const perfilEscolhido = colab.perfil || (colab.nivelAcesso === 'Admin' ? 'dono' : (colab.nivelAcesso === 'Comercial' ? 'vendedor' : 'oficina'));
-            const userObj = {
-              id: colab.id || ('colab_' + Date.now()),
-              tenant_id: tRow.tenant_id,
-              email: cleanEmail,
-              colaboradorId: colab.id,
-              precisaTrocarSenha: colab.precisaTrocarSenha === true,
-              user_metadata: {
-                company_name: tRow.empresa?.nomeFantasia || tRow.empresa?.razaoSocial || 'Minha Confecção',
-                full_name: colab.nome || 'Colaborador',
-                phone: colab.telefone || '',
-                perfil: perfilEscolhido, // Travado pelo que o diretor escolheu!
-                role: colab.cargo || colab.especialidade || (perfilEscolhido === 'dono' ? 'Dono / Diretor' : (perfilEscolhido === 'vendedor' ? 'Vendedor Comercial' : 'Oficina & Produção')),
-                tenant_id: tRow.tenant_id
+        const localDbRaw = localStorage.getItem('texfy_erp_prod_v8') || localStorage.getItem('texpro_erp_prod_v8');
+        if (localDbRaw) {
+          const localDb = JSON.parse(localDbRaw);
+          if (localDb && Array.isArray(localDb.equipe)) {
+            const colab = localDb.equipe.find(c => (c.email || '').toLowerCase().trim() === cleanEmail);
+            if (colab) {
+              if (colab.status && colab.status.toLowerCase() === 'inativo') {
+                return { sucesso: false, erro: 'Este usuário está inativo no sistema. Contate a diretoria da empresa.' };
               }
-            };
 
-            if (tRow.empresa) salvarEmpresaConfig(tRow.empresa);
-            definirPerfilAtivo(perfilEscolhido);
-            definirUsuarioLogado(userObj, colab.auth || null);
+              let senhaCorreta = false;
+              if (colab.auth && colab.auth.salt && colab.auth.hash) {
+                const testHash = await gerarHashSha256(colab.auth.salt + ':' + senhaStr);
+                if (testHash === colab.auth.hash) senhaCorreta = true;
+              } else if (colab.senha && colab.senha === senhaStr) {
+                senhaCorreta = true;
+              } else if (!colab.auth && !colab.senha && (senhaStr === 'Texfy@2026' || senhaStr === 'Temp@2026')) {
+                senhaCorreta = true;
+                colab.precisaTrocarSenha = true;
+              }
 
-            return {
-              sucesso: true,
-              user: userObj,
-              colaborador: colab,
-              colaboradorId: colab.id,
-              tenant_id: tRow.tenant_id,
-              precisaTrocarSenha: colab.precisaTrocarSenha === true
-            };
-          } else {
-            return { sucesso: false, erro: 'E-mail ou senha incorretos. Verifique sua senha.' };
-          }
-        }
-      }
-    } catch (errColab) {
-      console.warn('Aviso ao autenticar colaborador na nuvem:', errColab);
-    }
+              if (senhaCorreta) {
+                const emp = obterEmpresaConfig();
+                const perfilEscolhido = colab.perfil || (colab.nivelAcesso === 'Admin' ? 'dono' : (colab.nivelAcesso === 'Comercial' ? 'vendedor' : 'oficina'));
+                const tId = localStorage.getItem('TEXFY_ERP_TENANT_ID') || 'local';
+                const userObj = {
+                  id: colab.id,
+                  tenant_id: tId,
+                  email: cleanEmail,
+                  colaboradorId: colab.id,
+                  precisaTrocarSenha: colab.precisaTrocarSenha === true,
+                  user_metadata: {
+                    company_name: emp.nomeFantasia || emp.razaoSocial || 'Minha Confecção',
+                    full_name: colab.nome,
+                    phone: colab.telefone || '',
+                    perfil: perfilEscolhido,
+                    role: colab.cargo || perfilEscolhido,
+                    tenant_id: tId
+                  }
+                };
+                definirPerfilAtivo(perfilEscolhido);
+                definirUsuarioLogado(userObj, colab.auth || null);
 
-    // 1.5.2: Fallback para autenticação de colaborador local (offline / localStorage)
-    try {
-      const localDbRaw = localStorage.getItem('texfy_erp_prod_v8') || localStorage.getItem('texpro_erp_prod_v8');
-      if (localDbRaw) {
-        const localDb = JSON.parse(localDbRaw);
-        if (localDb && Array.isArray(localDb.equipe)) {
-          const colab = localDb.equipe.find(c => (c.email || '').toLowerCase().trim() === cleanEmail);
-          if (colab) {
-            if (colab.status && colab.status.toLowerCase() === 'inativo') {
-              return { sucesso: false, erro: 'Este usuário está inativo no sistema. Contate a diretoria da empresa.' };
-            }
-
-            let senhaCorreta = false;
-            if (colab.auth && colab.auth.salt && colab.auth.hash) {
-              const testHash = await gerarHashSha256(colab.auth.salt + ':' + senhaStr);
-              if (testHash === colab.auth.hash) senhaCorreta = true;
-            } else if (colab.senha && colab.senha === senhaStr) {
-              senhaCorreta = true;
-            } else if (!colab.auth && !colab.senha && (senhaStr === 'Texfy@2026' || senhaStr === 'Temp@2026')) {
-              senhaCorreta = true;
-              colab.precisaTrocarSenha = true;
-            }
-
-            if (senhaCorreta) {
-              const emp = obterEmpresaConfig();
-              const perfilEscolhido = colab.perfil || (colab.nivelAcesso === 'Admin' ? 'dono' : (colab.nivelAcesso === 'Comercial' ? 'vendedor' : 'oficina'));
-              const tId = localStorage.getItem('TEXFY_ERP_TENANT_ID') || 'local';
-              const userObj = {
-                id: colab.id,
-                tenant_id: tId,
-                email: cleanEmail,
-                colaboradorId: colab.id,
-                precisaTrocarSenha: colab.precisaTrocarSenha === true,
-                user_metadata: {
-                  company_name: emp.nomeFantasia || emp.razaoSocial || 'Minha Confecção',
-                  full_name: colab.nome,
-                  phone: colab.telefone || '',
-                  perfil: perfilEscolhido,
-                  role: colab.cargo || perfilEscolhido,
-                  tenant_id: tId
-                }
-              };
-              definirPerfilAtivo(perfilEscolhido);
-              definirUsuarioLogado(userObj, colab.auth || null);
-
-              return {
-                sucesso: true,
-                user: userObj,
-                colaborador: colab,
-                colaboradorId: colab.id,
-                tenant_id: tId,
-                precisaTrocarSenha: colab.precisaTrocarSenha === true
-              };
-            } else {
-              return { sucesso: false, erro: 'E-mail ou senha incorretos. Verifique sua senha.' };
+                return {
+                  sucesso: true,
+                  user: userObj,
+                  colaborador: colab,
+                  colaboradorId: colab.id,
+                  tenant_id: tId,
+                  precisaTrocarSenha: colab.precisaTrocarSenha === true
+                };
+              } else {
+                return { sucesso: false, erro: 'E-mail ou senha incorretos. Verifique sua senha.' };
+              }
             }
           }
         }
-      }
-    } catch (e) {}
-
-    // Camada 2: Fallback para contas criadas via Supabase Auth
-    try {
-      const { data, error } = await supabaseClient.auth.signInWithPassword({
-        email: cleanEmail,
-        password: senhaStr
-      });
-
-      if (!error && data && data.user) {
-        const tId = data.user.user_metadata?.tenant_id || tenantId || ('tenant_' + data.user.id.replace(/-/g, '_'));
-        data.user.tenant_id = tId;
-
-        definirUsuarioLogado(data.user);
-        if (data.user.user_metadata && data.user.user_metadata.company_name) {
-          const emp = obterEmpresaConfig();
-          emp.nomeFantasia = data.user.user_metadata.company_name;
-          emp.razaoSocial = data.user.user_metadata.company_name;
-          salvarEmpresaConfig(emp);
-        }
-        return { sucesso: true, user: data.user, session: data.session };
-      }
-
-      if (error) {
-        const msg = error.message ? error.message.toLowerCase() : '';
-        if (msg.includes('invalid login credentials')) {
-          return { sucesso: false, erro: 'E-mail ou senha incorretos.' };
-        }
-        if (msg.includes('email not confirmed')) {
-          return {
-            sucesso: false,
-            codigo: 'email_not_confirmed',
-            erro: 'E-mail cadastrado, mas ainda aguardando ativação.'
-          };
-        }
-        return { sucesso: false, erro: error.message };
-      }
-    } catch (errAuth) {
-      console.warn('Erro no fallback do Supabase Auth:', errAuth);
+      } catch (e) {}
     }
 
     return {
       sucesso: false,
-      erro: 'E-mail ou senha incorretos. Se ainda não possui conta, clique na aba "Cadastrar Minha Confecção".'
+      erro: 'Não foi possível autenticar via /api/erp-security. Verifique sua conexão ou credenciais.'
     };
   }
 
@@ -1310,9 +1045,9 @@ with check (true);
       return { sucesso: false, erro: 'A nova senha deve ter no mínimo 6 caracteres.' };
     }
 
-    // Blindagem Servidor: Troca de senha via /api/erp-security
+    // Blindagem Servidor: Troca de senha exclusiva via /api/erp-security
     const sessionToken = obterTokenSessao();
-    if (sessionToken) {
+    if (sessionToken && !(isAmbienteLocalhost() && gatewayApiIndisponivelLocal)) {
       try {
         const empLocal = obterEmpresaConfig();
         const dbLocal = (window.ERP && typeof window.ERP.obterDb === 'function') ? window.ERP.obterDb() : null;
@@ -1329,8 +1064,10 @@ with check (true);
             db: dbLocal
           })
         });
-        if (resp && resp.ok) {
-          const resData = await resp.json();
+        if (resp && resp.status === 404 && isAmbienteLocalhost()) {
+          registrarBloqueioLocalSemApi('Troca de senha');
+        } else if (resp && resp.ok) {
+          const resData = await resp.json().catch(() => ({}));
           if (resData && resData.sucesso) {
             if (resData.sessionToken) salvarTokenSessao(resData.sessionToken);
             if (resData.empresa) salvarEmpresaConfig(resData.empresa);
@@ -1342,17 +1079,27 @@ with check (true);
             }
             return { sucesso: true };
           }
+          return { sucesso: false, erro: resData?.erro || 'Erro ao atualizar senha no servidor.' };
         }
       } catch (eApi) {
-        console.warn('Aviso ao atualizar senha via gateway:', eApi);
+        if (isAmbienteLocalhost()) {
+          registrarBloqueioLocalSemApi('Troca de senha');
+        } else {
+          console.warn('Aviso ao atualizar senha via gateway:', eApi);
+          return { sucesso: false, erro: 'Falha de comunicação ao atualizar senha no servidor.' };
+        }
       }
+    }
+
+    if (!isAmbienteLocalhost()) {
+      return { sucesso: false, erro: 'Sessão inválida ou servidor indisponível para atualização segura de senha.' };
     }
 
     const salt = Math.random().toString(36).substring(2) + Date.now().toString(36);
     const hash = await gerarHashSha256(salt + ':' + novaSenha);
     const novaAuth = { salt, hash };
 
-    // 1. Atualiza no banco local se estiver em window.ERP ou localStorage
+    // Atualiza apenas no banco local (sandbox localhost) sem gravar diretamente no Supabase de produção
     try {
       if (window.ERP && typeof window.ERP.obterDb === 'function') {
         const dbLocal = window.ERP.obterDb();
@@ -1386,81 +1133,17 @@ with check (true);
       console.warn('Aviso ao atualizar senha local:', e);
     }
 
-    // 2. Atualiza no Supabase erp_tenants
-    const tId = tenantIdOpcional || obterTenantId();
-    if (tId && supabaseClient) {
-      try {
-        const { data: tRow, error: errGet } = await supabaseClient
-          .from('erp_tenants')
-          .select('tenant_id, db')
-          .eq('tenant_id', tId)
-          .maybeSingle();
-
-        if (!errGet && tRow && tRow.db && Array.isArray(tRow.db.equipe)) {
-          const colab = tRow.db.equipe.find(u => u.id === colaboradorId);
-          if (colab) {
-            colab.auth = novaAuth;
-            colab.precisaTrocarSenha = false;
-            colab.senhaAlteradaEm = new Date().toISOString();
-            delete colab.senha;
-            delete colab.senhaTemporaria;
-
-            await supabaseClient
-              .from('erp_tenants')
-              .update({
-                db: tRow.db,
-                atualizado_em: new Date().toISOString()
-              })
-              .eq('tenant_id', tId);
-          }
-        }
-      } catch (errSync) {
-        console.warn('Aviso ao sincronizar nova senha com Supabase:', errSync);
-      }
-    }
-
-    // 3. Atualiza as credenciais master do Dono / Administrador da fábrica APENAS se for o Dono alterando a própria senha
-    const usuarioLogado = obterUsuarioLogado();
-    const isDono = !colaboradorId || colaboradorId === tId || usuarioLogado?.primeiroAcessoDono || usuarioLogado?.user_metadata?.perfil === 'dono';
-    if (isDono) {
-      try {
-        const empAtual = obterEmpresaConfig() || {};
-        if (!empAtual.auth) empAtual.auth = {};
-        empAtual.auth.salt = salt;
-        empAtual.auth.hash = hash;
-        empAtual.auth.precisaTrocarSenha = false;
-        salvarEmpresaConfig(empAtual);
-
-        if (tId && supabaseClient) {
-          const { error: errUpd } = await supabaseClient
-            .from('erp_tenants')
-            .update({
-              empresa: empAtual,
-              ultima_atualizacao_ms: Date.now()
-            })
-            .eq('tenant_id', tId);
-
-          if (errUpd) {
-            console.warn('Aviso no update de erp_tenants:', errUpd);
-          }
-
-          // Marca token como consumido para não permitir reuso
-          await supabaseClient
-            .from('erp_tokens')
-            .update({ usado: true, usado_em: new Date().toISOString() })
-            .eq('tenant_id', tId);
-        }
-      } catch (eDono) {
-        console.warn('Aviso ao sincronizar credenciais master do dono:', eDono);
-      }
-    }
-
     return { sucesso: true, auth: novaAuth };
   }
 
   async function cadastrarConfeccao(dados) {
-    if (!supabaseClient) inicializarSupabase();
-    if (!supabaseClient) return { sucesso: false, erro: 'Sistema de autenticação não inicializado. Verifique sua conexão.' };
+    if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) {
+      registrarBloqueioLocalSemApi('Cadastro');
+      return {
+        sucesso: false,
+        erro: 'API /api/erp-security indisponível em localhost. Cadastro direto na nuvem bloqueado por isolamento de ambiente.'
+      };
+    }
 
     const cleanEmail = (dados.email || '').toLowerCase().trim();
     const nomeEmpresa = (dados.nomeEmpresa || '').trim();
@@ -1477,7 +1160,7 @@ with check (true);
       };
     }
 
-    // 1.5 Blindagem Servidor: Cadastro via /api/erp-security (com service_role no servidor)
+    // 1.5 Blindagem Servidor: Cadastro exclusivo via /api/erp-security (com service_role no servidor)
     try {
       const bancoLimpoInit = (typeof window !== 'undefined' && window.ERP_INITIAL_DATA)
         ? JSON.parse(JSON.stringify(window.ERP_INITIAL_DATA))
@@ -1506,196 +1189,38 @@ with check (true);
           bancoInicial: bancoLimpoInit
         })
       });
-      if (resp && resp.status !== 404) {
-        const resData = await resp.json();
+      if (resp && resp.status === 404 && isAmbienteLocalhost()) {
+        registrarBloqueioLocalSemApi('Cadastro');
+        return {
+          sucesso: false,
+          erro: 'API /api/erp-security indisponível em localhost (404). Cadastro direto na produção bloqueado por isolamento de ambiente.'
+        };
+      }
+      if (resp) {
+        const resData = await resp.json().catch(() => ({}));
         if (resp.ok && resData && resData.sucesso) {
           if (resData.sessionToken) salvarTokenSessao(resData.sessionToken);
           if (resData.empresa) salvarEmpresaConfig(resData.empresa);
           definirPerfilAtivo('dono');
           definirUsuarioLogado(resData.user, null);
           return { sucesso: true, user: resData.user };
-        } else if (resData && resData.erro) {
-          return { sucesso: false, erro: resData.erro };
         }
+        return { sucesso: false, erro: resData?.erro || 'Não foi possível concluir o cadastro no servidor.' };
       }
     } catch (eReg) {
+      if (isAmbienteLocalhost()) {
+        registrarBloqueioLocalSemApi('Cadastro');
+        return {
+          sucesso: false,
+          erro: 'API /api/erp-security indisponível em localhost. Cadastro direto na nuvem bloqueado.'
+        };
+      }
       console.warn('Aviso ao cadastrar via gateway:', eReg);
     }
 
-    // 2. Tenant ID único e determinístico baseado no e-mail
-    const tenantId = await obterTenantIdPorEmail(cleanEmail);
-
-    // 3. Verifica se este e-mail já possui cadastro existente
-    try {
-      const { data: tenantExistente, error: errBusca } = await supabaseClient
-        .from('erp_tenants')
-        .select('tenant_id, empresa')
-        .eq('tenant_id', tenantId)
-        .maybeSingle();
-
-      if (!errBusca && tenantExistente && tenantExistente.empresa && tenantExistente.empresa.auth) {
-        return {
-          sucesso: false,
-          erro: 'Este e-mail já possui uma fábrica cadastrada. Para sua segurança, cada e-mail é vinculado a uma única confecção. Faça Login com sua senha pessoal.'
-        };
-      }
-    } catch (e) {
-      console.warn('Verificação de tenant pré-existente:', e);
-    }
-
-    // 3.1 Verifica se o e-mail possui compra ou adesão aprovada na Cakto / Supabase
-    let aprovado = false;
-    if (supabaseClient) {
-      try {
-        const { data: tok } = await supabaseClient
-          .from('erp_tokens')
-          .select('id')
-          .eq('email', cleanEmail)
-          .eq('status', 'aprovado')
-          .maybeSingle();
-        if (tok) aprovado = true;
-      } catch(eTok) {}
-
-      if (!aprovado) {
-        try {
-          const { data: sub } = await supabaseClient
-            .from('erp_subscriptions')
-            .select('id')
-            .eq('email', cleanEmail)
-            .in('status', ['ativa', 'aprovado'])
-            .maybeSingle();
-          if (sub) aprovado = true;
-        } catch(eSub) {}
-      }
-    }
-
-    if (!aprovado) {
-      try {
-        const tokensLocal = JSON.parse(localStorage.getItem('TEXFY_TOKENS_X1') || '[]');
-        if (tokensLocal.some(t => (t.email || '').toLowerCase().trim() === cleanEmail)) {
-          aprovado = true;
-        }
-      } catch(eLoc) {}
-    }
-
-    if (!aprovado) {
-      return {
-        sucesso: false,
-        erro: 'Este e-mail ainda não possui assinatura ou pagamento aprovado na Cakto. Realize a adesão na página de planos ou use a senha temporária Texfy@2026 caso tenha acabado de comprar.'
-      };
-    }
-
-    // 4. Cria salt e hash criptográfico SHA-256
-    const salt = gerarSaltAleatorio();
-    const passHash = await gerarHashSha256(salt + ':' + senha);
-
-    const authData = {
-      email: cleanEmail,
-      salt: salt,
-      hash: passHash,
-      nomeResponsavel: nomeResponsavel || 'Administrador',
-      whatsapp: whatsapp,
-      criadoEm: new Date().toISOString()
-    };
-    tenantAuthAtivo = authData;
-
-    const empNova = {
-      razaoSocial: nomeEmpresa || 'Minha Confecção',
-      nomeFantasia: nomeEmpresa || 'Minha Confecção',
-      cnpj: '',
-      inscricaoEstadual: '',
-      telefone: whatsapp,
-      email: cleanEmail,
-      chavePix: '',
-      tipoChavePix: 'CNPJ',
-      endereco: '',
-      bairro: '',
-      cidade: '',
-      uf: '',
-      cep: '',
-      logoUrl: null,
-      rodapeProposta: 'Proposta válida por 15 dias corridos. Pagamento de 50% de sinal na aprovação.',
-      rodapeFicha: 'Ordem de Produção Oficial. Tolerância industrial de 2mm.',
-      auth: authData
-    };
-
-    // 5. Prepara banco inicial vazio exclusivo para este tenant
-    const bancoLimpo = (typeof window !== 'undefined' && window.ERP_INITIAL_DATA)
-      ? JSON.parse(JSON.stringify(window.ERP_INITIAL_DATA))
-      : { pedidos: [] };
-    bancoLimpo.pedidos = [];
-    bancoLimpo.ordensServico = [];
-    bancoLimpo.lancamentosFinanceiros = [];
-    bancoLimpo.quarentena = [];
-    bancoLimpo.clientes = [];
-    bancoLimpo.despesasFixas = [];
-    bancoLimpo.nestingFila = [];
-    bancoLimpo.notasFiscais = [];
-    bancoLimpo.compras = [];
-    bancoLimpo.prestadores = [];
-    bancoLimpo.empresa = empNova;
-
-    // 6. Grava imediatamente o novo tenant no Supabase PostgreSQL
-    try {
-      const { error: errUpsert } = await supabaseClient.from('erp_tenants').upsert({
-        tenant_id: tenantId,
-        db: bancoLimpo,
-        empresa: empNova,
-        ultima_atualizacao_ms: Date.now(),
-        versao_erp: '8.5.0',
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'tenant_id' });
-
-      if (errUpsert) {
-        console.error('Erro ao registrar tenant no Supabase:', errUpsert);
-        return { sucesso: false, erro: 'Falha ao provisionar banco na nuvem: ' + errUpsert.message };
-      }
-    } catch (errDb) {
-      console.error('Exceção ao provisionar tenant no Supabase:', errDb);
-      return { sucesso: false, erro: 'Erro de comunicação com o servidor.' };
-    }
-
-    // 7. Tenta registro opcional em background no Supabase Auth (ignora qualquer erro de rate limit de e-mail)
-    try {
-      supabaseClient.auth.signUp({
-        email: cleanEmail,
-        password: senha,
-        options: {
-          data: {
-            company_name: nomeEmpresa,
-            full_name: nomeResponsavel,
-            phone: whatsapp,
-            tenant_id: tenantId
-          }
-        }
-      }).catch(err => {
-        // Ignora silenciosamente rate limit de email do Supabase Auth
-        console.log('Notificação background Supabase Auth:', err?.message);
-      });
-    } catch (e) {
-      // Ignora
-    }
-
-    // 8. Atualiza configuração local e ativa sessão
-    salvarEmpresaConfig(empNova);
-
-    const userObj = {
-      id: tenantId,
-      tenant_id: tenantId,
-      email: cleanEmail,
-      user_metadata: {
-        company_name: nomeEmpresa,
-        full_name: nomeResponsavel,
-        phone: whatsapp,
-        tenant_id: tenantId
-      }
-    };
-
-    definirUsuarioLogado(userObj, authData);
-
     return {
-      sucesso: true,
-      user: userObj
+      sucesso: false,
+      erro: 'Gateway de cadastro indisponível. Verifique sua conexão e tente novamente.'
     };
   }
 
@@ -1745,6 +1270,10 @@ with check (true);
     if (isModoDemo()) return null;
     const tenantId = obterTenantId();
     if (!tenantId) return null;
+    if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) {
+      registrarBloqueioLocalSemApi('Carga do banco');
+      return null;
+    }
 
     // Camada Segura (/api/erp-security): Filtra dados financeiros por cargo no servidor e oculta hashes
     const sessionToken = await garantirTokenSessao();
@@ -1755,6 +1284,10 @@ with check (true);
           headers: { 'Content-Type': 'application/json', 'X-Texfy-Token': sessionToken },
           body: JSON.stringify({ action: 'load_tenant', sessionToken })
         });
+        if (resp && resp.status === 404 && isAmbienteLocalhost()) {
+          registrarBloqueioLocalSemApi('Carga do banco');
+          return null;
+        }
         if (resp && resp.ok) {
           const resData = await resp.json();
           if (resData && resData.sucesso && resData.found && resData.db) {
@@ -1776,99 +1309,14 @@ with check (true);
           }
         }
       } catch (eSec) {
-        console.warn('Aviso ao carregar tenant via gateway seguro:', eSec);
+        if (isAmbienteLocalhost()) {
+          registrarBloqueioLocalSemApi('Carga do banco');
+        } else {
+          console.warn('Aviso ao carregar tenant via gateway seguro:', eSec);
+        }
       }
     }
 
-    if (!supabaseClient) return null;
-
-    try {
-      const { data, error } = await supabaseClient
-        .from('erp_tenants')
-        .select('db, empresa, ultima_atualizacao_ms')
-        .eq('tenant_id', tenantId)
-        .maybeSingle();
-
-      if (!error && data && data.db) {
-        if (data.empresa) {
-          if (data.empresa.auth) {
-            tenantAuthAtivo = data.empresa.auth;
-          }
-          salvarEmpresaConfig(data.empresa);
-        }
-
-        // Fusão inteligente com qualquer dado offline/local prévio no dispositivo
-        let dbFinal = data.db;
-        try {
-          const chaveTenant = 'texfy_erp_tenant_' + tenantId;
-          const rawLocal = localStorage.getItem(chaveTenant) || localStorage.getItem('texfy_erp_prod_v8');
-          if (rawLocal) {
-            const dbLocal = JSON.parse(rawLocal);
-            if (dbLocal && Array.isArray(dbLocal.pedidos)) {
-              dbFinal = fundirBancosCompletos(dbLocal, data.db);
-            }
-          }
-        } catch (eLoc) {}
-
-        if (typeof onSucesso === 'function') {
-          onSucesso(dbFinal);
-        }
-        return dbFinal;
-      } else if (!error && !data) {
-        // Tenant recém-criado sem registros anteriores: inicializa banco isolado e exclusivo
-        const user = obterUsuarioLogado();
-        const nomeEmpresa = user?.user_metadata?.company_name || 'Minha Confecção';
-        const empNova = {
-          razaoSocial: nomeEmpresa,
-          nomeFantasia: nomeEmpresa,
-          cnpj: '',
-          inscricaoEstadual: '',
-          telefone: user?.user_metadata?.phone || '',
-          email: user?.email || '',
-          chavePix: '',
-          tipoChavePix: 'CNPJ',
-          endereco: '',
-          bairro: '',
-          cidade: '',
-          uf: '',
-          cep: '',
-          logoUrl: null,
-          rodapeProposta: 'Proposta válida por 15 dias corridos. Pagamento de 50% de sinal na aprovação.',
-          rodapeFicha: 'Ordem de Produção Oficial. Tolerância industrial de 2mm.'
-        };
-        const bancoLimpo = (typeof window !== 'undefined' && window.ERP_INITIAL_DATA)
-          ? JSON.parse(JSON.stringify(window.ERP_INITIAL_DATA))
-          : { pedidos: [] };
-        bancoLimpo.pedidos = [];
-        bancoLimpo.ordensServico = [];
-        bancoLimpo.lancamentosFinanceiros = [];
-        bancoLimpo.quarentena = [];
-        bancoLimpo.clientes = [];
-        bancoLimpo.despesasFixas = [];
-        bancoLimpo.nestingFila = [];
-        bancoLimpo.notasFiscais = [];
-        bancoLimpo.compras = [];
-        bancoLimpo.prestadores = [];
-        bancoLimpo.empresa = empNova;
-
-        salvarEmpresaConfig(empNova);
-
-        await supabaseClient.from('erp_tenants').upsert({
-          tenant_id: tenantId,
-          db: bancoLimpo,
-          empresa: empNova,
-          ultima_atualizacao_ms: Date.now(),
-          versao_erp: '8.5.0'
-        }, { onConflict: 'tenant_id' });
-
-        if (typeof onSucesso === 'function') {
-          onSucesso(bancoLimpo);
-        }
-        return bancoLimpo;
-      }
-    } catch (e) {
-      console.warn('Erro ao carregar banco remoto do tenant:', e);
-    }
     return null;
   }
 
@@ -1949,17 +1397,26 @@ with check (true);
     return null; // NUNCA retorna fallback de outra empresa! Se não estiver logado, é null.
   }
 
+  function isGatewayDisponivel() {
+    if (isModoDemo()) return false;
+    if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) return false;
+    return Boolean(obterTokenSessao()) || !isAmbienteLocalhost();
+  }
+
   function obterProvedorAtivo() {
+    if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) return 'local';
     const pref = localStorage.getItem(STORAGE_KEY_PROVEDOR);
     if (pref === 'supabase' && supabaseClient) return 'supabase';
     if (pref === 'firebase' && firestoreDb) return 'firebase';
     if (supabaseClient) return 'supabase';
     if (firestoreDb) return 'firebase';
+    if (isGatewayDisponivel()) return 'gateway';
     return 'local';
   }
 
   function isNuvemAtiva() {
-    return (supabaseClient !== null || firestoreDb !== null) && navigator.onLine;
+    if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) return false;
+    return (supabaseClient !== null || firestoreDb !== null || Boolean(obterTokenSessao())) && navigator.onLine;
   }
 
   // ==========================================================================
@@ -2154,6 +1611,10 @@ with check (true);
       atualizarStatusNuvem();
       return { sucesso: true };
     }
+    if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) {
+      registrarBloqueioLocalSemApi('Sincronização imediata');
+      return { sucesso: false, bloqueadoLocal: true, erro: 'Gravação na nuvem bloqueada em localhost sem API configurada.' };
+    }
 
     const agora = Date.now();
     ultimaAtualizacaoRemota = agora;
@@ -2177,57 +1638,26 @@ with check (true);
           atualizarStatusNuvem();
           return { sucesso: true };
         }
+        if (resp && resp.status === 404 && isAmbienteLocalhost()) {
+          registrarBloqueioLocalSemApi('Sincronização imediata');
+          return { sucesso: false, bloqueadoLocal: true, erro: 'Gravação na nuvem bloqueada em localhost (API 404).' };
+        }
       } catch (eSyncSec) {
+        if (isAmbienteLocalhost()) {
+          registrarBloqueioLocalSemApi('Sincronização imediata');
+          return { sucesso: false, bloqueadoLocal: true, erro: 'Gravação na nuvem bloqueada em localhost (API offline).' };
+        }
         console.warn('Aviso ao sincronizar via gateway seguro:', eSyncSec);
       }
     }
 
-    if (provedor === 'supabase' && supabaseClient) {
-      const empParaSalvar = Object.assign({}, obterEmpresaConfig());
-      if (tenantAuthAtivo) {
-        empParaSalvar.auth = tenantAuthAtivo;
-      }
-      try {
-        // Blindagem anti-sobrescrita: sempre faz merge com dados existentes da nuvem antes de gravar
-        let dbFinal = dbAtual;
-        try {
-          const { data: rowNuvem } = await supabaseClient
-            .from('erp_tenants')
-            .select('db')
-            .eq('tenant_id', tenantId)
-            .maybeSingle();
+    if (isAmbienteLocalhost()) {
+      console.warn('[ISOLAMENTO LOCAL] Gravação na nuvem bloqueada em localhost/127.0.0.1 sem gateway/sessão configurada.');
+      atualizarStatusNuvem();
+      return { sucesso: false, bloqueadoLocal: true, erro: 'Gravação direta na nuvem bloqueada em localhost.' };
+    }
 
-          if (rowNuvem && rowNuvem.db) {
-            dbFinal = fundirBancosCompletos(dbAtual, rowNuvem.db);
-          }
-        } catch (eMerge) {
-          console.warn('[BLINDAGEM] Aviso ao buscar dados para fusão prévia:', eMerge);
-        }
-
-        const { error } = await supabaseClient
-          .from('erp_tenants')
-          .upsert({
-            tenant_id: tenantId,
-            db: dbFinal,
-            empresa: empParaSalvar,
-            ultima_atualizacao_ms: agora,
-            versao_erp: "8.5.0_BLINDADO",
-            updated_at: new Date().toISOString()
-          }, { onConflict: 'tenant_id' });
-
-        if (error) {
-          console.warn('Erro ao salvar no Supabase (sincronização imediata):', error);
-          atualizarStatusNuvem();
-          return { sucesso: false, erro: error.message };
-        }
-        atualizarStatusNuvem();
-        return { sucesso: true };
-      } catch (err) {
-        console.warn('Exceção ao sincronizar Supabase imediato:', err);
-        atualizarStatusNuvem();
-        return { sucesso: false, erro: err.message };
-      }
-    } else if (provedor === 'firebase' && firestoreDb) {
+    if (provedor === 'firebase' && firestoreDb) {
       try {
         const docRef = firestoreDb.collection('empresas_erp').doc(tenantId);
         await docRef.set({
@@ -2247,7 +1677,7 @@ with check (true);
     }
 
     atualizarStatusNuvem();
-    return { sucesso: true };
+    return { sucesso: false, erro: 'Gateway /api/erp-security não autenticado para sincronização.' };
   }
 
   // --- SINCRONIZAÇÃO EM NUVEM (DEBOUNCE 1.2s COM GUARDA ANTI-PERDA DE DADOS) ---
@@ -2269,6 +1699,10 @@ with check (true);
     const provedor = obterProvedorAtivo();
     if (provedor === 'local' || !navigator.onLine) {
       atualizarStatusNuvem();
+      return;
+    }
+    if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) {
+      registrarBloqueioLocalSemApi('Sincronização automática');
       return;
     }
 
@@ -2299,52 +1733,25 @@ with check (true);
             atualizarStatusNuvem();
             return;
           }
-        } catch (eDebSec) {}
+          if (resp && resp.status === 404 && isAmbienteLocalhost()) {
+            registrarBloqueioLocalSemApi('Sincronização automática');
+            return;
+          }
+        } catch (eDebSec) {
+          if (isAmbienteLocalhost()) {
+            registrarBloqueioLocalSemApi('Sincronização automática');
+            return;
+          }
+        }
       }
 
-      if (provedor === 'supabase' && supabaseClient) {
-        const empParaSalvar = Object.assign({}, obterEmpresaConfig());
-        if (tenantAuthAtivo) {
-          empParaSalvar.auth = tenantAuthAtivo;
-        }
+      if (isAmbienteLocalhost()) {
+        console.warn('[ISOLAMENTO LOCAL] Sincronização automática bloqueada em localhost/127.0.0.1 sem API configurada.');
+        atualizarStatusNuvem();
+        return;
+      }
 
-        // Blindagem anti-sobrescrita: sempre faz merge com dados existentes da nuvem antes de gravar
-        let dbFinal = dbAtual;
-        try {
-          const { data: rowNuvem } = await supabaseClient
-            .from('erp_tenants')
-            .select('db')
-            .eq('tenant_id', tenantId)
-            .maybeSingle();
-
-          if (rowNuvem && rowNuvem.db) {
-            dbFinal = fundirBancosCompletos(dbAtual, rowNuvem.db);
-          }
-        } catch (eMerge) {
-          console.warn('[BLINDAGEM] Aviso ao buscar dados para fusão prévia em debounce:', eMerge);
-        }
-
-        supabaseClient
-          .from('erp_tenants')
-          .upsert({
-            tenant_id: tenantId,
-            db: dbFinal,
-            empresa: empParaSalvar,
-            ultima_atualizacao_ms: agora,
-            versao_erp: "8.5.0_BLINDADO",
-            updated_at: new Date().toISOString()
-          }, { onConflict: 'tenant_id' })
-          .then(({ error }) => {
-            if (error) {
-              console.warn('Erro ao salvar no Supabase (mantendo local):', error);
-            }
-            atualizarStatusNuvem();
-          })
-          .catch(err => {
-            console.warn('Exceção ao sincronizar Supabase:', err);
-            atualizarStatusNuvem();
-          });
-      } else if (provedor === 'firebase' && firestoreDb) {
+      if (provedor === 'firebase' && firestoreDb) {
         try {
           const docRef = firestoreDb.collection('empresas_erp').doc(tenantId);
           docRef.set({
@@ -2363,6 +1770,8 @@ with check (true);
           console.warn('Exceção ao sincronizar Firebase:', e);
           atualizarStatusNuvem();
         }
+      } else {
+        atualizarStatusNuvem();
       }
     }, 1200);
   }
@@ -2377,49 +1786,47 @@ with check (true);
       // Bloqueio rigoroso: não inicia escuta nem carrega dados sem usuário logado
       return;
     }
+    if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) {
+      registrarBloqueioLocalSemApi('Escuta em tempo real');
+      return;
+    }
+
+    // Carga inicial segura exclusiva via Gateway /api/erp-security
+    const sTok = obterTokenSessao();
+    if (sTok && navigator.onLine) {
+      fetch('/api/erp-security', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Texfy-Token': sTok },
+        body: JSON.stringify({ action: 'load_tenant', sessionToken: sTok })
+      }).then(async (r) => {
+        if (r && r.status === 404 && isAmbienteLocalhost()) {
+          registrarBloqueioLocalSemApi('Carga inicial');
+          return null;
+        }
+        return r.json();
+      }).then(resData => {
+        if (resData && resData.sucesso && resData.found && resData.db) {
+          if (resData.ultima_atualizacao_ms > (ultimaAtualizacaoRemota + 500)) {
+            ultimaAtualizacaoRemota = resData.ultima_atualizacao_ms;
+            if (typeof onAtualizacaoRemota === 'function') onAtualizacaoRemota(resData.db);
+          }
+        }
+      }).catch(() => {
+        if (isAmbienteLocalhost()) {
+          registrarBloqueioLocalSemApi('Carga inicial');
+        }
+      });
+    }
+
     const provedor = obterProvedorAtivo();
 
-    if (provedor === 'supabase' && supabaseClient) {
+    if (provedor === 'supabase' && supabaseClient && !isAmbienteLocalhost()) {
       if (supabaseChannel) {
         supabaseChannel.unsubscribe();
       }
 
       try {
-        // Carga inicial segura via Gateway /api/erp-security
-        const sTok = obterTokenSessao();
-        if (sTok) {
-          fetch('/api/erp-security', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Texfy-Token': sTok },
-            body: JSON.stringify({ action: 'load_tenant', sessionToken: sTok })
-          }).then(r => r.json()).then(resData => {
-            if (resData && resData.sucesso && resData.found && resData.db) {
-              if (resData.ultima_atualizacao_ms > (ultimaAtualizacaoRemota + 500)) {
-                ultimaAtualizacaoRemota = resData.ultima_atualizacao_ms;
-                if (typeof onAtualizacaoRemota === 'function') onAtualizacaoRemota(resData.db);
-              }
-            }
-          }).catch(() => {});
-        }
-        // Carga inicial do Supabase para garantir sincronização de boot
-        supabaseClient
-          .from('erp_tenants')
-          .select('db, ultima_atualizacao_ms')
-          .eq('tenant_id', tenantId)
-          .maybeSingle()
-          .then(({ data, error }) => {
-            if (!error && data && data.db && data.ultima_atualizacao_ms) {
-              if (data.ultima_atualizacao_ms > (ultimaAtualizacaoRemota + 500)) {
-                ultimaAtualizacaoRemota = data.ultima_atualizacao_ms;
-                if (typeof onAtualizacaoRemota === 'function') {
-                  onAtualizacaoRemota(data.db);
-                }
-              }
-            }
-          })
-          .catch(e => console.warn('Aviso no fetch inicial Supabase:', e));
-
-        // Subscrição Realtime via WebSocket do Supabase
+        // Subscrição Realtime via WebSocket do Supabase (somente se configurado fora de localhost)
         supabaseChannel = supabaseClient
           .channel('realtime_erp_' + tenantId)
           .on(
@@ -2446,7 +1853,7 @@ with check (true);
       } catch (e) {
         console.warn('Falha ao abrir realtime Supabase:', e);
       }
-    } else if (provedor === 'firebase' && firestoreDb) {
+    } else if (provedor === 'firebase' && firestoreDb && !isAmbienteLocalhost()) {
       if (unsubscribeRealtimeFirebase) unsubscribeRealtimeFirebase();
 
       try {
