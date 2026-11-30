@@ -28073,9 +28073,12 @@
         <CNPJ>${empCnpj}</CNPJ>
         <xNome><![CDATA[${emp.razaoSocial || emp.nomeFantasia || 'Texfy Confecções Ltda'}]]></xNome>
         <xFant><![CDATA[${emp.nomeFantasia || 'Texfy Indústria Têxtil'}]]></xFant>
-        <enderEmit>
-          <xLgr><![CDATA[${emp.endereco || 'Rua das Indústrias Têxteis, 450'}]]></xLgr>
-          <nro>450</nro>
+        ${(() => {
+          const endEmitXml = separarEnderecoFiscal(emp.logradouro || emp.endereco || '', emp.numero || '', emp.complemento || '');
+          return `<enderEmit>
+          <xLgr><![CDATA[${endEmitXml.logradouro || 'Nao Informado'}]]></xLgr>
+          <nro>${endEmitXml.numero || 'S/N'}</nro>
+          ${endEmitXml.complemento ? `<xCpl><![CDATA[${endEmitXml.complemento}]]></xCpl>` : ''}
           <xBairro><![CDATA[${emp.bairro || 'Distrito Industrial'}]]></xBairro>
           <cMun>3501608</cMun>
           <xMun><![CDATA[${emp.cidade || 'Americana'}]]></xMun>
@@ -28084,7 +28087,8 @@
           <cPais>1058</cPais>
           <xPais>BRASIL</xPais>
           <fone>${(emp.telefone || '11987654321').replace(/\D/g, '')}</fone>
-        </enderEmit>
+        </enderEmit>`;
+        })()}
         <IE>${resolverIeEmitenteReal(nfe, emp).replace(/\D/g, '')}</IE>
         <CRT>1</CRT>
       </emit>
@@ -28370,7 +28374,8 @@
     const destFone = cli.telefone || '';
 
     const empNome = emp.razaoSocial || emp.nomeFantasia || 'Empresa Emitente';
-    const empEnd = emp.logradouro || emp.endereco || '';
+    const endEmitDanfe = separarEnderecoFiscal(emp.logradouro || emp.endereco || '', emp.numero || '', emp.complemento || '');
+    const empEnd = [endEmitDanfe.logradouro, endEmitDanfe.numero, endEmitDanfe.complemento].filter(Boolean).join(', ');
     const empBairro = emp.bairro || '';
     const empCep = emp.cep || '';
     const empMun = emp.cidade || '';
@@ -34691,6 +34696,8 @@
     pageBreadcrumbElem.textContent = 'SISTEMA > MINHA EMPRESA';
 
     const emp = obterEmpresaAtiva();
+    const endEmpSep = separarEnderecoFiscal(emp.logradouro || emp.endereco || '', emp.numero || '', emp.complemento || '');
+    const numEmpInicial = (!emp.numero && endEmpSep.numero === 'S/N' && !String(emp.endereco || '').trim()) ? '' : (endEmpSep.numero || '');
 
     contentArea.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; flex-wrap: wrap; gap: 10px;">
@@ -34811,9 +34818,20 @@
               </div>
             </div>
 
+            <div class="grid-cards-2" style="gap: 10px; margin-bottom: 12px; grid-template-columns: 2.2fr 1fr;">
+              <div class="form-group">
+                <label class="form-label">Logradouro (Rua / Av.):</label>
+                <input type="text" class="form-control" id="inpEmpLogradouro" value="${String(endEmpSep.logradouro || '').replace(/"/g, '&quot;')}" placeholder="ex: Rua das Confecções">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Número:</label>
+                <input type="text" class="form-control text-mono" id="inpEmpNumero" value="${String(numEmpInicial || '').replace(/"/g, '&quot;')}" placeholder="ex: 100 ou S/N">
+              </div>
+            </div>
+
             <div class="form-group" style="margin-bottom: 12px;">
-              <label class="form-label">Endereço Completo (Rua e Número):</label>
-              <input type="text" class="form-control" id="inpEmpEndereco" value="${emp.endereco || ''}" placeholder="ex: Rua das Confecções, 100">
+              <label class="form-label">Complemento (Lote / Sala / Bloco):</label>
+              <input type="text" class="form-control" id="inpEmpComplemento" value="${String(endEmpSep.complemento || '').replace(/"/g, '&quot;')}" placeholder="ex: Lote 171, Galpão 2, Sala 01">
             </div>
 
             <div class="grid-cards-3" style="gap: 10px; margin-bottom: 12px;">
@@ -34902,7 +34920,11 @@
             <button type="button" class="btn btn-secondary btn-sm" onclick="window.ERP.navegarPara('nfe')" style="font-weight: 700; display: inline-flex; align-items: center; gap: 6px;">
               📄 Acessar Central de NF-e & DANFEs
             </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnSincronizarEmpresaNfeio" style="font-weight: 700; display: inline-flex; align-items: center; gap: 6px; border-color: #0284c7; color: #0369a1; background: #e0f2fe;">
+              ☁️ Sincronizar Cadastro Fiscal na NFe.io
+            </button>
           </div>
+          <div id="statusSyncEmpresaNfeio" style="display: none; margin-top: 12px; padding: 10px 12px; border-radius: 6px; font-size: 12px; line-height: 1.45;"></div>
         </div>
       </div>
 
@@ -35028,7 +35050,13 @@
       </div>
     `;
 
-    function salvarFormularioEmpresa() {
+    function salvarFormularioEmpresa(silencioso = false) {
+      const logrRaw = document.getElementById('inpEmpLogradouro')?.value.trim() || '';
+      const numRaw = document.getElementById('inpEmpNumero')?.value.trim() || '';
+      const compRaw = document.getElementById('inpEmpComplemento')?.value.trim() || '';
+      const endEmpSalvo = separarEnderecoFiscal(logrRaw, numRaw, compRaw);
+      const enderecoFormatado = [endEmpSalvo.logradouro, endEmpSalvo.numero].filter(Boolean).join(', ');
+
       const novosDados = {
         _configuradoManual: true,
         nomeFantasia: document.getElementById('inpEmpNomeFantasia')?.value.trim() || 'Minha Confecção',
@@ -35039,7 +35067,10 @@
         email: document.getElementById('inpEmpEmail')?.value.trim() || '',
         tipoChavePix: document.getElementById('inpEmpTipoChavePix')?.value || 'CNPJ',
         chavePix: document.getElementById('inpEmpChavePix')?.value.trim() || '',
-        endereco: document.getElementById('inpEmpEndereco')?.value.trim() || '',
+        logradouro: endEmpSalvo.logradouro,
+        numero: endEmpSalvo.numero,
+        complemento: endEmpSalvo.complemento,
+        endereco: enderecoFormatado,
         bairro: document.getElementById('inpEmpBairro')?.value.trim() || '',
         cidade: document.getElementById('inpEmpCidade')?.value.trim() || '',
         uf: (document.getElementById('inpEmpUf')?.value.trim() || '').toUpperCase(),
@@ -35055,10 +35086,64 @@
       }
       db.empresa = Object.assign({}, db.empresa, novosDados);
       salvarEstado(true);
-      mostrarToast('Dados cadastrais da empresa salvos e sincronizados!', 'green');
+      if (!silencioso) {
+        mostrarToast('Dados cadastrais da empresa salvos e sincronizados!', 'green');
+      }
+      return novosDados;
     }
 
-    document.getElementById('btnSalvarEmpresaTopo')?.addEventListener('click', salvarFormularioEmpresa);
+    document.getElementById('btnSalvarEmpresaTopo')?.addEventListener('click', () => salvarFormularioEmpresa(false));
+
+    document.getElementById('btnSincronizarEmpresaNfeio')?.addEventListener('click', async () => {
+      const btn = document.getElementById('btnSincronizarEmpresaNfeio');
+      const box = document.getElementById('statusSyncEmpresaNfeio');
+      const textoOriginal = btn ? btn.textContent : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Sincronizando na NFe.io...';
+      }
+      try {
+        const dadosSalvos = salvarFormularioEmpresa(true);
+        if (!window.TecnoSpeedEngine || typeof window.TecnoSpeedEngine.atualizarEmpresaNfeio !== 'function') {
+          throw new Error('Motor fiscal NFe.io não carregado.');
+        }
+        const res = await window.TecnoSpeedEngine.atualizarEmpresaNfeio(dadosSalvos);
+        if (box) {
+          box.style.display = 'block';
+          if (res && res.sucesso) {
+            box.style.background = '#ecfdf5';
+            box.style.border = '1px solid #86efac';
+            box.style.color = '#166534';
+            const endEnv = res.enderecoEnviado || {};
+            box.textContent = `✓ ${res.mensagem} — Fantasia: "${dadosSalvos.nomeFantasia}" | Logradouro: "${endEnv.logradouro || dadosSalvos.logradouro}" | Nº: "${endEnv.numero || dadosSalvos.numero}"${(endEnv.complemento || dadosSalvos.complemento) ? ` | Compl.: "${endEnv.complemento || dadosSalvos.complemento}"` : ''}`;
+          } else {
+            box.style.background = '#fef2f2';
+            box.style.border = '1px solid #fca5a5';
+            box.style.color = '#991b1b';
+            box.textContent = `✕ ${(res && (res.mensagem || res.erro)) || 'Falha ao atualizar empresa na NFe.io.'}`;
+          }
+        }
+        if (res && res.sucesso) {
+          mostrarToast(res.mensagem || 'Cadastro fiscal atualizado na NFe.io!', 'green');
+        } else {
+          mostrarToast((res && (res.mensagem || res.erro)) || 'Falha ao atualizar empresa na NFe.io.', 'red');
+        }
+      } catch (errSyncEmp) {
+        if (box) {
+          box.style.display = 'block';
+          box.style.background = '#fef2f2';
+          box.style.border = '1px solid #fca5a5';
+          box.style.color = '#991b1b';
+          box.textContent = `✕ ${errSyncEmp.message || 'Erro inesperado ao sincronizar empresa na NFe.io.'}`;
+        }
+        mostrarToast(errSyncEmp.message || 'Erro ao sincronizar empresa na NFe.io.', 'red');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = textoOriginal || '☁️ Sincronizar Cadastro Fiscal na NFe.io';
+        }
+      }
+    });
 
     const inpLogo = document.getElementById('inpUploadLogoEmpresa');
     document.getElementById('btnEscolherLogoEmpresa')?.addEventListener('click', () => inpLogo?.click());

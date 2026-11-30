@@ -235,6 +235,47 @@
       };
     },
 
+    // Atualiza Nome Fantasia e Endereço separado do emitente na API da NFe.io (via Gateway autenticado)
+    async atualizarEmpresaNfeio(empresa) {
+      try {
+        const res = await fetch('/api/erp-security', {
+          method: 'POST',
+          headers: obterHeadersAutenticados(),
+          body: JSON.stringify({
+            action: 'update_nfe_company',
+            sessionToken: obterSessionTokenSeguro(),
+            empresa: empresa || {}
+          })
+        });
+        const dados = await res.json().catch(() => ({}));
+        if (res.ok && dados.sucesso) {
+          return {
+            sucesso: true,
+            statusHttp: dados.statusHttp || res.status,
+            endpoint: dados.endpoint || '',
+            mensagem: dados.mensagem || 'Cadastro fiscal da empresa atualizado com sucesso na NFe.io!',
+            enderecoEnviado: dados.enderecoEnviado || null,
+            dados: dados.dados
+          };
+        }
+        return {
+          sucesso: false,
+          statusHttp: dados.statusHttp || res.status,
+          endpoint: dados.endpoint || '',
+          erro: dados.erro || dados.mensagem || `Falha ao atualizar empresa na NFe.io (HTTP ${res.status}).`,
+          mensagem: dados.mensagem || dados.erro || `Falha ao atualizar empresa na NFe.io (HTTP ${res.status}).`,
+          dados: dados.dados
+        };
+      } catch (err) {
+        return {
+          sucesso: false,
+          statusHttp: 0,
+          erro: err.message,
+          mensagem: `Não foi possível comunicar com o servidor fiscal: ${err.message}`
+        };
+      }
+    },
+
     // Monta o payload JSON oficial de NF-e (Modelo 55) validado na SEFAZ
     montarPayloadNfe(nfe, empresa, configFiscal) {
       const emp = empresa || {};

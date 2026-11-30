@@ -1615,6 +1615,184 @@ module.exports = async function handler(req, res) {
     }
 
     // ========================================================================
+    // 5.2C ATUALIZAÇÃO DO CADASTRO DA EMPRESA EMITENTE NA NFE.IO (PERFIL DONO)
+    // ========================================================================
+    if (action === 'update_nfe_company') {
+      const ctx = await autenticarContextoFiscal(req, body, true);
+      if (!ctx.ok) {
+        return res.status(ctx.status).json({ sucesso: false, erro: ctx.erro });
+      }
+      if (ctx.tokenPayload.perfil !== 'dono') {
+        return res.status(403).json({
+          sucesso: false,
+          erro: 'Acesso negado: apenas o perfil Dono/Diretor pode atualizar o cadastro da empresa na NFe.io.'
+        });
+      }
+
+      const empInput = (body.empresa && typeof body.empresa === 'object') ? body.empresa : {};
+      const endSep = separarEnderecoFiscalServer(
+        empInput.logradouro || empInput.endereco || ctx.emp.logradouro || ctx.emp.endereco || '',
+        empInput.numero ?? ctx.emp.numero ?? '',
+        empInput.complemento ?? ctx.emp.complemento ?? ''
+      );
+      if (!endSep.logradouro) {
+        return res.status(400).json({
+          sucesso: false,
+          erro: 'Informe o Logradouro da empresa antes de sincronizar com a NFe.io.'
+        });
+      }
+
+      const fetchFn = global.fetch || require('node-fetch');
+      let atualRaw = null;
+      let versaoPreferida = 'v2';
+
+      for (const ver of ['v2', 'v1']) {
+        try {
+          const getUrl = `https://api.nfe.io/${ver}/companies/${ctx.companyId}`;
+          const gRes = await fetchFn(getUrl, {
+            method: 'GET',
+            headers: {
+              'Authorization': 'ApiKey ' + ctx.apiKey,
+              'Content-Type': 'application/json'
+            }
+          });
+          if (gRes.ok) {
+            atualRaw = await gRes.json().catch(() => null);
+            versaoPreferida = ver;
+            break;
+          }
+          if (gRes.status !== 404 && gRes.status !== 405) {
+            atualRaw = await gRes.json().catch(() => null);
+            versaoPreferida = ver;
+            break;
+          }
+        } catch (eGet) {}
+      }
+
+      const atual = (atualRaw && (atualRaw.companies || atualRaw.company))
+        ? (atualRaw.companies || atualRaw.company)
+        : (atualRaw && typeof atualRaw === 'object' ? atualRaw : {});
+
+      const cnpjLimpo = String(empInput.cnpj || ctx.issuerCnpj || '').replace(/\D/g, '');
+      const payloadEmpresa = {};
+
+      if (atual && typeof atual === 'object') {
+        const camposPreservados = [
+          'federalTaxNumber', 'taxRegime', 'specialTaxRegime', 'legalNature',
+          'openningDate', 'economicActivities', 'municipalTaxNumber', 'stateTaxNumber',
+          'rpsSerialNumber', 'rpsNumber', 'environment', 'fiscalStatus'
+        ];
+        camposPreservados.forEach(campo => {
+          if (atual[campo] !== undefined && atual[campo] !== null && atual[campo] !== '') {
+            payloadEmpresa[campo] = atual[campo];
+          }
+        });
+      }
+
+      if (!payloadEmpresa.federalTaxNumber && cnpjLimpo) {
+        payloadEmpresa.federalTaxNumber = Number(cnpjLimpo);
+      }
+
+      const razaoFinal = String(empInput.razaoSocial || atual.name || ctx.emp.razaoSocial || '').trim();
+      const fantasiaFinal = String(empInput.nomeFantasia || atual.tradeName || ctx.emp.nomeFantasia || '').trim();
+      const emailFinal = String(empInput.email || atual.email || ctx.emp.email || '').trim();
+      if (razaoFinal) payloadEmpresa.name = razaoFinal;
+      if (fantasiaFinal) payloadEmpresa.tradeName = fantasiaFinal;
+      if (emailFinal) payloadEmpresa.email = emailFinal;
+
+      const endAtual = (atual && atual.address && typeof atual.address === 'object') ? atual.address : {};
+      const cepLimpo = String(empInput.cep || endAtual.postalCode || ctx.emp.cep || '').replace(/\D/g, '');
+      const ufFinal = String(empInput.uf || endAtual.state || ctx.emp.uf || '').trim().toUpperCase().slice(0, 2);
+      const cidadeNome = String(empInput.cidade || (endAtual.city && endAtual.city.name) || ctx.emp.cidade || '').trim();
+      const bairroFinal = String(empInput.bairro || endAtual.district || ctx.emp.bairro || '').trim();
+      const cityObj = (endAtual.city && typeof endAtual.city === 'object')
+        ? { ...endAtual.city, ...(cidadeNome ? { name: cidadeNome } : {}) }
+        : (cidadeNome ? { name: cidadeNome } : undefined);
+
+      payloadEmpresa.address = {
+        ...endAtual,
+        country: endAtual.country || 'BRA',
+        ...(cepLimpo ? { postalCode: cepLimpo } : {}),
+        street: endSep.logradouro,
+        number: endSep.numero,
+        additionalInformation: endSep.complemento || '',
+        ...(bairroFinal ? { district: bairroFinal } : {}),
+        ...(ufFinal ? { state: ufFinal } : {}),
+        ...(cityObj ? { city: cityObj } : {})
+      };
+
+      async function enviarPut(url, bodyObj) {
+        const r = await fetchFn(url, {
+          method: 'PUT',
+          headers: {
+            'Authorization': 'ApiKey ' + ctx.apiKey,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(bodyObj)
+        });
+        const txt = await r.text().catch(() => '');
+        let json = null;
+        try {
+          json = txt ? JSON.parse(txt) : null;
+        } catch (eJ) {}
+        return { ok: r.ok, status: r.status, data: json, raw: txt, url };
+      }
+
+      const ordemVersoes = versaoPreferida === 'v1' ? ['v1', 'v2'] : ['v2', 'v1'];
+      let resultadoPut = null;
+
+      try {
+        for (const ver of ordemVersoes) {
+          const urlAlvo = `https://api.nfe.io/${ver}/companies/${ctx.companyId}`;
+          let tent = await enviarPut(urlAlvo, payloadEmpresa);
+          if (!tent.ok && tent.status === 400 && /company/i.test(tent.raw || '')) {
+            tent = await enviarPut(urlAlvo, { company: payloadEmpresa });
+          }
+          resultadoPut = tent;
+          if (tent.ok || (tent.status !== 404 && tent.status !== 405)) {
+            break;
+          }
+        }
+      } catch (errPut) {
+        return res.status(200).json({
+          sucesso: false,
+          erro: errPut.message,
+          mensagem: `Erro de comunicação ao atualizar empresa na NFe.io: ${errPut.message}`
+        });
+      }
+
+      if (resultadoPut && resultadoPut.ok) {
+        return res.status(200).json({
+          sucesso: true,
+          statusHttp: resultadoPut.status,
+          endpoint: resultadoPut.url,
+          mensagem: 'Cadastro fiscal da empresa atualizado com sucesso na NFe.io!',
+          enderecoEnviado: endSep,
+          tradeName: payloadEmpresa.tradeName || '',
+          dados: resultadoPut.data
+        });
+      }
+
+      const errData = resultadoPut ? resultadoPut.data : null;
+      const detalheErroLegivel = (
+        (errData && (errData.message || errData.error || errData.erro)) ||
+        (errData && Array.isArray(errData.errors) && errData.errors.map(x => x.message || x).join(' | ')) ||
+        (resultadoPut && resultadoPut.raw) ||
+        'Erro desconhecido retornado pela NFe.io'
+      );
+      const statusHttp = resultadoPut ? resultadoPut.status : 0;
+
+      return res.status(200).json({
+        sucesso: false,
+        statusHttp,
+        endpoint: resultadoPut ? resultadoPut.url : '',
+        erro: detalheErroLegivel,
+        mensagem: `Não foi possível atualizar a empresa na NFe.io (HTTP ${statusHttp}): ${detalheErroLegivel}`,
+        dados: errData
+      });
+    }
+
+    // ========================================================================
     // 5.3 TRANSMISSÃO OFICIAL DE NF-E MODELO 55 PARA NFE.IO & SEFAZ PRODUÇÃO
     // ========================================================================
     if (action === 'transmit_nfe_nfeio') {
