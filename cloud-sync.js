@@ -808,13 +808,16 @@ with check (true);
       if (raw) {
         const sessao = JSON.parse(raw);
         if (sessao && sessao.user) {
+          const tokenSessao = sessao.sessionToken || obterTokenSessao();
+          if (tokenSessao && !obterTokenSessao()) {
+            salvarTokenSessao(tokenSessao);
+          }
           // Blindagem anti-adulteração de localStorage no F12: sincroniza com o payload assinado do token
-          const tokenPayload = decodificarPayloadTokenAssinado(sessao.sessionToken || obterTokenSessao());
+          const tokenPayload = decodificarPayloadTokenAssinado(tokenSessao);
           if (tokenPayload) {
             if (tokenPayload.exp && Date.now() > tokenPayload.exp) {
               sessionStorage.removeItem(STORAGE_KEY_AUTH_USER);
-              salvarTokenSessao(null);
-      localStorage.removeItem('TEXFY_ERP_PERSISTENT_SESSION');
+              localStorage.removeItem('TEXFY_ERP_PERSISTENT_SESSION');
               salvarTokenSessao(null);
               return null;
             }
@@ -854,6 +857,7 @@ with check (true);
 
         const sessao = {
           user: user,
+          sessionToken: obterTokenSessao() || null,
           auth: authData || tenantAuthAtivo || null,
           salvoEm: Date.now()
         };
@@ -994,7 +998,26 @@ with check (true);
           definirUsuarioLogado(resData.user, null);
           return resData;
         }
-        return { sucesso: false, erro: resData?.erro || 'E-mail ou senha incorretos.' };
+        if (resp.status >= 500) {
+          return {
+            sucesso: false,
+            statusHttp: resp.status,
+            erro: resData?.erro || `Erro temporário no servidor de autenticação (HTTP ${resp.status}). Tente novamente em instantes.`
+          };
+        }
+        if (resp.status === 429) {
+          return {
+            sucesso: false,
+            statusHttp: 429,
+            erro: resData?.erro || 'Muitas tentativas seguidas. Aguarde alguns minutos por segurança.'
+          };
+        }
+        return {
+          sucesso: false,
+          statusHttp: resp.status,
+          bloqueado: Boolean(resData?.bloqueado),
+          erro: resData?.erro || 'E-mail ou senha incorretos.'
+        };
       }
       if (resp && resp.status === 404 && isAmbienteLocalhost()) {
         registrarBloqueioLocalSemApi('Login');
@@ -1012,6 +1035,11 @@ with check (true);
         };
       }
       console.warn('Gateway /api/erp-security indisponível:', errGateway);
+      return {
+        sucesso: false,
+        statusHttp: 0,
+        erro: 'Não foi possível conectar ao servidor de autenticação (falha de rede ou timeout). Tente novamente.'
+      };
     }
 
     // Em localhost/offline com colaboradores salvos apenas localmente no dispositivo
@@ -1123,6 +1151,13 @@ with check (true);
             return { sucesso: true };
           }
           return { sucesso: false, erro: resData?.erro || 'Erro ao atualizar senha no servidor.' };
+        } else if (resp) {
+          const errData = await resp.json().catch(() => ({}));
+          return {
+            sucesso: false,
+            statusHttp: resp.status,
+            erro: errData?.erro || `Falha ao atualizar senha no servidor (HTTP ${resp.status}).`
+          };
         }
       } catch (eApi) {
         if (isAmbienteLocalhost()) {
@@ -1293,6 +1328,7 @@ with check (true);
     }
 
     definirUsuarioLogado(null);
+    salvarTokenSessao(null);
     tenantAuthAtivo = null;
     if (supabaseClient) {
       try {

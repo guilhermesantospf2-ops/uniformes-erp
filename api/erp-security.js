@@ -188,10 +188,18 @@ async function findTenantRowByEmail(cleanEmail) {
     return { tenantRow: null, tenantId: subTenantId };
   }
 
-  // 4. Busca por empresa->>email no erp_tenants
-  const { data: empRows } = await sbFetch(`erp_tenants?empresa->>email=eq.${encodeURIComponent(clean)}&select=tenant_id,empresa,db`);
+  // 4. Busca case-insensitive por empresa->>email e fallback em empresa->auth->>email no erp_tenants
+  const cleanIlike = clean.replace(/[%_]/g, '\\$&');
+  const { data: empRows } = await sbFetch(`erp_tenants?empresa->>email=ilike.${encodeURIComponent(cleanIlike)}&select=tenant_id,empresa,db`);
   if (Array.isArray(empRows) && empRows.length > 0) {
-    return { tenantRow: empRows[0], tenantId: empRows[0].tenant_id };
+    const matchEmp = empRows.find(r => (r.empresa?.email || '').toLowerCase().trim() === clean) || empRows[0];
+    return { tenantRow: matchEmp, tenantId: matchEmp.tenant_id };
+  }
+
+  const { data: authRows } = await sbFetch(`erp_tenants?empresa->auth->>email=ilike.${encodeURIComponent(cleanIlike)}&select=tenant_id,empresa,db`);
+  if (Array.isArray(authRows) && authRows.length > 0) {
+    const matchAuth = authRows.find(r => (r.empresa?.auth?.email || '').toLowerCase().trim() === clean) || authRows[0];
+    return { tenantRow: matchAuth, tenantId: matchAuth.tenant_id };
   }
 
   return { tenantRow: null, tenantId: modernId };
@@ -406,11 +414,19 @@ module.exports = async function handler(req, res) {
         }
       }
 
-      // 1.3 Autenticação de Colaborador (Vendedor / Oficina) sem expor outros tenants ao navegador!
-      const { data: allTenants } = await sbFetch('erp_tenants?select=tenant_id,empresa,db');
+      // 1.3 Autenticação de Colaborador (Vendedor / Oficina) projetando apenas equipe (evita baixar db inteiro de todos os tenants!)
+      const { ok: colabListOk, data: allTenants } = await sbFetch('erp_tenants?select=tenant_id,empresa,equipe:db->equipe');
+      if (!colabListOk) {
+        return res.status(502).json({
+          sucesso: false,
+          erro: 'Falha temporária ao consultar usuários no banco de dados. Tente novamente.'
+        });
+      }
       if (Array.isArray(allTenants)) {
         for (const tRow of allTenants) {
-          const equipe = (tRow.db && Array.isArray(tRow.db.equipe)) ? tRow.db.equipe : [];
+          const equipe = Array.isArray(tRow.equipe)
+            ? tRow.equipe
+            : ((tRow.db && Array.isArray(tRow.db.equipe)) ? tRow.db.equipe : []);
           const colab = equipe.find(c => (c.email || '').toLowerCase().trim() === cleanEmail);
           if (colab) {
             if (colab.status && colab.status.toLowerCase() === 'inativo') {
@@ -508,7 +524,11 @@ module.exports = async function handler(req, res) {
       const tId = tokenPayload.tenant_id;
       const colaboradorId = body.colaboradorId || tokenPayload.colaboradorId;
 
-      const { data: rows } = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tId)}&select=tenant_id,empresa,db`);
+      const selPwd = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tId)}&select=tenant_id,empresa,db`);
+      if (!selPwd || !selPwd.ok) {
+        return res.status(502).json({ sucesso: false, erro: 'Falha ao consultar dados da conta no servidor.' });
+      }
+      const rows = selPwd.data;
       const tRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
 
       if (tokenPayload.perfil === 'dono' && (!colaboradorId || colaboradorId === tId)) {
@@ -529,7 +549,7 @@ module.exports = async function handler(req, res) {
         const dbAtual = (tRow && tRow.db) ? tRow.db : (body.db || { pedidos: [] });
         dbAtual.empresa = sanitizeEmpresaForClient(empAtual);
 
-        await sbFetch('erp_tenants', {
+        const saveOwnerRes = await sbFetch('erp_tenants', {
           method: 'POST',
           headers: { 'Prefer': 'resolution=merge-duplicates' },
           body: JSON.stringify({
@@ -541,6 +561,9 @@ module.exports = async function handler(req, res) {
             updated_at: new Date().toISOString()
           })
         });
+        if (!saveOwnerRes || !saveOwnerRes.ok) {
+          return res.status(502).json({ sucesso: false, erro: 'Falha ao gravar a nova senha no banco de dados.' });
+        }
 
         await sbFetch(`erp_tokens?tenant_id=eq.${encodeURIComponent(tId)}`, {
           method: 'PATCH',
@@ -568,7 +591,7 @@ module.exports = async function handler(req, res) {
           delete colab.senha;
           delete colab.senhaTemporaria;
 
-          await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tId)}`, {
+          const saveColabRes = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tId)}`, {
             method: 'PATCH',
             body: JSON.stringify({
               db: tRow.db,
@@ -576,6 +599,9 @@ module.exports = async function handler(req, res) {
               updated_at: new Date().toISOString()
             })
           });
+          if (!saveColabRes || !saveColabRes.ok) {
+            return res.status(502).json({ sucesso: false, erro: 'Falha ao gravar a nova senha do colaborador no banco de dados.' });
+          }
 
           const newToken = signSessionToken({
             tenant_id: tId,
@@ -1666,7 +1692,7 @@ module.exports = async function handler(req, res) {
             versaoPreferida = ver;
             break;
           }
-        } catch (eGet) {}
+        } catch (eGet) { }
       }
 
       const atual = (atualRaw && (atualRaw.companies || atualRaw.company))
@@ -1734,7 +1760,7 @@ module.exports = async function handler(req, res) {
         let json = null;
         try {
           json = txt ? JSON.parse(txt) : null;
-        } catch (eJ) {}
+        } catch (eJ) { }
         return { ok: r.ok, status: r.status, data: json, raw: txt, url };
       }
 

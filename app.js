@@ -1260,7 +1260,7 @@
             await desbloquearAcessoAoErp(user);
           });
         } else {
-          desbloquearAcessoAoErp(user);
+          desbloquearAcessoAoErp(user, null, { sessaoRestaurada: true });
         }
       } else {
         exibirGatekeeperAutenticacao();
@@ -1271,22 +1271,60 @@
   /* ==========================================================================
      MÓDULO DE AUTENTICAÇÃO, GATEKEEPER & ISOLAMENTO TOTAL MULTI-TENANT
      ========================================================================== */
-  async function desbloquearAcessoAoErp(user, callbackAposCarregar) {
-    // 1. Remove a barreira do Gatekeeper
-    const gatekeeper = document.getElementById('texfyAuthGatekeeper');
-    if (gatekeeper) {
-      gatekeeper.style.display = 'none';
-      gatekeeper.innerHTML = '';
+  let tenantIdCarregadoEmMemoria = (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterTenantId === 'function')
+    ? window.ERP_CLOUD.obterTenantId()
+    : null;
+
+  async function desbloquearAcessoAoErp(user, callbackAposCarregar, opcoes = {}) {
+    const isSessaoRestaurada = Boolean(opcoes && opcoes.sessaoRestaurada);
+    const novoTenantId = (user && (user.tenant_id || user.user_metadata?.tenant_id)) ||
+      (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterTenantId === 'function' ? window.ERP_CLOUD.obterTenantId() : null);
+
+    // Se trocou de conta/tenant sem recarregar a página, isola a memória antes de qualquer fusão
+    const trocouDeTenant = Boolean(novoTenantId && tenantIdCarregadoEmMemoria && novoTenantId !== tenantIdCarregadoEmMemoria);
+    if (trocouDeTenant) {
+      sincronizacaoNuvemHabilitada = false;
+      try {
+        const rawNovo = localStorage.getItem(obterChaveStorageTenant());
+        if (rawNovo) {
+          db = JSON.parse(rawNovo);
+        } else {
+          db = JSON.parse(JSON.stringify(window.ERP_INITIAL_DATA || { pedidos: [] }));
+          db.pedidos = [];
+          db.ordensServico = [];
+          db.clientes = [];
+          db.lancamentosFinanceiros = [];
+          db.despesasFixas = [];
+          db.compras = [];
+          db.notasFiscais = [];
+          db.quarentena = [];
+          db.nestingFila = [];
+        }
+      } catch (eTroca) {
+        db = { pedidos: [] };
+      }
+      descompactarBancoEmMemoria(db);
+      tenantIdCarregadoEmMemoria = novoTenantId;
     }
 
-    // 2. Torna o ERP visível apenas com autorização confirmada
-    document.body.classList.add('texfy-authenticated');
-    const erpContainer = document.querySelector('.erp-container');
-    if (erpContainer) {
-      erpContainer.style.removeProperty('display');
+    function exibirPainelAutenticado() {
+      const gatekeeper = document.getElementById('texfyAuthGatekeeper');
+      if (gatekeeper) {
+        gatekeeper.style.display = 'none';
+        gatekeeper.innerHTML = '';
+      }
+      document.body.classList.add('texfy-authenticated');
+      const erpContainer = document.querySelector('.erp-container');
+      if (erpContainer) {
+        erpContainer.style.removeProperty('display');
+      }
+      atualizarBotaoAuthNavbar();
     }
 
-    atualizarBotaoAuthNavbar();
+    // Em login manual recém-aprovado, exibe o painel de imediato; em sessão restaurada, aguarda validar token na nuvem para evitar piscada em 401
+    if (!isSessaoRestaurada) {
+      exibirPainelAutenticado();
+    }
 
     // 3. Carrega exclusivamente o banco isolado deste tenant
     let precisaSubirAposBoot = false;
@@ -1296,8 +1334,9 @@
         if (novoDb) {
           if (novoDb) delete novoDb.primeResetProducaoDefinitivo;
           if (db) delete db.primeResetProducaoDefinitivo;
-          // BLINDAGEM MESTRE: Mesclagem não-destrutiva garantindo preservação de pedidos e clientes
-          if (window.ERP_CLOUD && typeof window.ERP_CLOUD.fundirBancosCompletos === 'function') {
+          // BLINDAGEM MESTRE: Só mescla com db em memória se pertencer ao mesmo tenant
+          if (!trocouDeTenant && (!tenantIdCarregadoEmMemoria || tenantIdCarregadoEmMemoria === novoTenantId) &&
+              window.ERP_CLOUD && typeof window.ERP_CLOUD.fundirBancosCompletos === 'function') {
             db = window.ERP_CLOUD.fundirBancosCompletos(db, novoDb);
           } else {
             db = migrarOuPreservarBanco(novoDb, window.ERP_INITIAL_DATA);
@@ -1324,6 +1363,11 @@
     if (erroAuthBoot) {
       return;
     }
+
+    if (novoTenantId) {
+      tenantIdCarregadoEmMemoria = novoTenantId;
+    }
+    exibirPainelAutenticado();
 
     // Libera a sincronização contínua com a nuvem APENAS agora, com os dados da nuvem confirmados
     sincronizacaoNuvemHabilitada = true;
