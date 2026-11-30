@@ -480,6 +480,7 @@
             const osVinc = (banco.ordensServico || []).find(o => String(o.pedidoNumero) === String(p.numero));
             if (osVinc && p.mockupUrl) {
               osVinc.mockupUrl = p.mockupUrl;
+              osVinc.ultimaModificacaoMs = agora;
             }
           }
         }
@@ -494,7 +495,11 @@
     }
   }
 
-  // Hidrata referências deduplicadas (__REF_MOCKUP_PEDIDO__) e remove resíduos legados de arquivos de arte pesados
+  function ehRefMockup(val) {
+    return typeof val === 'string' && (val === '__REF_MOCKUP_PEDIDO__' || val.startsWith('__REF_MOCKUP_ITEM_'));
+  }
+
+  // Hidrata referências deduplicadas (__REF_MOCKUP_PEDIDO__ / __REF_MOCKUP_ITEM_i__) e remove resíduos legados
   function descompactarBancoEmMemoria(banco) {
     if (!banco || typeof banco !== 'object') return banco;
     const mapaPedidos = {};
@@ -512,17 +517,25 @@
           });
         }
 
-        // Auto-cura e preservação de Mockup entre raiz do pedido e itens:
-        if (p.mockupUrl && Array.isArray(p.itens) && p.itens.length > 0) {
+        if (ehRefMockup(p.mockupUrl)) {
+          p.mockupUrl = '';
+        }
+
+        // Auto-cura e hidratação de Mockup entre raiz do pedido e itens:
+        if (Array.isArray(p.itens) && p.itens.length > 0) {
           p.itens.forEach(it => {
-            if (it && !it.mockupUrl) {
+            if (!it) return;
+            if ((!it.mockupUrl || ehRefMockup(it.mockupUrl)) && p.mockupUrl) {
               it.mockupUrl = p.mockupUrl;
-              it.mockupUploadPersonalizado = true;
+              if (p.mockupUploadPersonalizado) it.mockupUploadPersonalizado = true;
+            } else if (ehRefMockup(it.mockupUrl) && !p.mockupUrl) {
+              it.mockupUrl = '';
             }
           });
-        } else if (!p.mockupUrl && Array.isArray(p.itens) && p.itens.length > 0 && p.itens[0]?.mockupUrl) {
-          p.mockupUrl = p.itens[0].mockupUrl;
-          p.mockupUploadPersonalizado = true;
+          if (!p.mockupUrl && p.itens[0]?.mockupUrl && !ehRefMockup(p.itens[0].mockupUrl)) {
+            p.mockupUrl = p.itens[0].mockupUrl;
+            p.mockupUploadPersonalizado = true;
+          }
         }
 
         // Reconciliação e Auto-cura de integridade da Grade:
@@ -565,12 +578,26 @@
       });
     }
     if (Array.isArray(banco.ordensServico)) {
+      const hidratarListaItensOs = (lista, ped) => {
+        if (!Array.isArray(lista) || !ped) return;
+        lista.forEach((it, idx) => {
+          if (!it || typeof it !== 'object') return;
+          if (it.mockupUrl === '__REF_MOCKUP_PEDIDO__' || (!it.mockupUrl && ped.mockupUrl)) {
+            it.mockupUrl = ped.mockupUrl || '';
+          } else if (typeof it.mockupUrl === 'string' && it.mockupUrl.startsWith('__REF_MOCKUP_ITEM_')) {
+            const m = it.mockupUrl.match(/^__REF_MOCKUP_ITEM_(\d+)__$/);
+            const refIdx = m ? parseInt(m[1], 10) : idx;
+            it.mockupUrl = (Array.isArray(ped.itens) && ped.itens[refIdx]?.mockupUrl) || ped.mockupUrl || '';
+          }
+        });
+      };
+
       banco.ordensServico.forEach(os => {
         if (!os) return;
         const ped = mapaPedidos[String(os.pedidoNumero)];
-        if (ped && (!os.mockupUrl || os.mockupUrl === '__REF_MOCKUP_PEDIDO__')) {
-          os.mockupUrl = ped.mockupUrl;
-        } else if (ped && !ped.mockupUrl && os.mockupUrl && os.mockupUrl !== '__REF_MOCKUP_PEDIDO__') {
+        if (ped && (!os.mockupUrl || ehRefMockup(os.mockupUrl))) {
+          os.mockupUrl = ped.mockupUrl || '';
+        } else if (ped && !ped.mockupUrl && os.mockupUrl && !ehRefMockup(os.mockupUrl)) {
           ped.mockupUrl = os.mockupUrl;
           ped.mockupUploadPersonalizado = true;
           if (Array.isArray(ped.itens) && ped.itens[0] && !ped.itens[0].mockupUrl) {
@@ -581,6 +608,8 @@
         if (ped && (!os.itens || !Array.isArray(os.itens) || os.itens.length === 0) && Array.isArray(ped.itens) && ped.itens.length > 0) {
           os.itens = JSON.parse(JSON.stringify(ped.itens));
         }
+        hidratarListaItensOs(os.itens, ped);
+        hidratarListaItensOs(os.itensOriginaisBackup, ped);
         if (Array.isArray(os.artesAplicacao)) {
           os.artesAplicacao.forEach(a => {
             if (a && a.arquivoDataUrl) {
@@ -603,7 +632,7 @@
     return banco;
   }
 
-  // Cria cópia enxuta sem duplicar o Mockup na OS e sem qualquer arquivo pesado de arte
+  // Cria cópia enxuta sem duplicar o Mockup entre Pedido, Itens e OS e sem arquivo pesado de arte
   function compactarBancoParaStorage(banco) {
     if (!banco || typeof banco !== 'object') return banco;
     try {
@@ -621,15 +650,36 @@
               }
             });
           }
+          if (p.mockupUrl && typeof p.mockupUrl === 'string' && p.mockupUrl.length > 2000 && Array.isArray(p.itens)) {
+            p.itens.forEach(it => {
+              if (it && typeof it.mockupUrl === 'string' && it.mockupUrl === p.mockupUrl) {
+                it.mockupUrl = '__REF_MOCKUP_PEDIDO__';
+              }
+            });
+          }
         });
       }
       if (Array.isArray(clone.ordensServico)) {
+        const deduplicarItensOs = (lista, ped) => {
+          if (!Array.isArray(lista) || !ped) return;
+          lista.forEach((it, idx) => {
+            if (!it || typeof it.mockupUrl !== 'string' || it.mockupUrl.length <= 2000) return;
+            if (ped.mockupUrl && it.mockupUrl === ped.mockupUrl) {
+              it.mockupUrl = '__REF_MOCKUP_PEDIDO__';
+            } else if (Array.isArray(ped.itens) && ped.itens[idx] && ped.itens[idx].mockupUrl === it.mockupUrl) {
+              it.mockupUrl = `__REF_MOCKUP_ITEM_${idx}__`;
+            }
+          });
+        };
+
         clone.ordensServico.forEach(os => {
           if (!os) return;
           const ped = mapaPedidos[String(os.pedidoNumero)];
           if (ped && os.mockupUrl && os.mockupUrl === ped.mockupUrl && os.mockupUrl.length > 2000) {
             os.mockupUrl = '__REF_MOCKUP_PEDIDO__';
           }
+          deduplicarItensOs(os.itens, ped);
+          deduplicarItensOs(os.itensOriginaisBackup, ped);
           if (Array.isArray(os.artesAplicacao)) {
             os.artesAplicacao.forEach(a => {
               if (a) delete a.arquivoDataUrl;
@@ -680,6 +730,7 @@
       localStorage.setItem(chaveEfetiva, JSON.stringify(dbCompacto));
     } catch (e) {
       console.warn('Alerta de cota local ao salvar no localStorage:', e);
+      mostrarToast('Armazenamento local do navegador cheio — tentando salvar diretamente na nuvem.', 'orange');
     }
 
     // BLINDAGEM: Nuvem só pode ser atualizada se o boot inicial e autenticação já tiverem hidratado os dados!
@@ -1171,6 +1222,21 @@
     inicializarScrollFluidoModais();
     inicializarSidebarToggle();
 
+    if (!window.__texfySyncListenersAtivos) {
+      window.__texfySyncListenersAtivos = true;
+      window.addEventListener('texfy:sync-auth-expired', (ev) => {
+        const msg = ev?.detail?.mensagem || 'Sessão expirada (401). Faça login novamente para enviar alterações pendentes.';
+        mostrarToast(msg, 'red');
+        if (ev?.detail?.abrirTelaLogin) {
+          exibirGatekeeperAutenticacao(msg);
+        }
+      });
+      window.addEventListener('texfy:sync-error', (ev) => {
+        const msg = ev?.detail?.mensagem || 'Falha ao sincronizar alterações com a nuvem.';
+        mostrarToast(msg, 'red');
+      });
+    }
+
     if (isDemo) {
       document.body.classList.add('texfy-demo-mode');
       carregarDemonstracaoShowroom();
@@ -1223,8 +1289,10 @@
     atualizarBotaoAuthNavbar();
 
     // 3. Carrega exclusivamente o banco isolado deste tenant
+    let precisaSubirAposBoot = false;
+    let erroAuthBoot = false;
     if (window.ERP_CLOUD && typeof window.ERP_CLOUD.carregarBancoTenant === 'function') {
-      await window.ERP_CLOUD.carregarBancoTenant((novoDb) => {
+      const resCarga = await window.ERP_CLOUD.carregarBancoTenant((novoDb, meta) => {
         if (novoDb) {
           if (novoDb) delete novoDb.primeResetProducaoDefinitivo;
           if (db) delete db.primeResetProducaoDefinitivo;
@@ -1239,14 +1307,32 @@
           // Auto-reparo imediato: se houver pedidos que não tinham lançamento financeiro, gera agora!
           sincronizarPedidosComFinanceiro(db);
           reconciliarNotasFiscaisComSefaz(db);
-          salvarEstado(true);
+          try {
+            localStorage.setItem(obterChaveStorageTenant(), JSON.stringify(compactarBancoParaStorage(db)));
+          } catch (eLocBoot) {}
+          if (meta && meta.precisaSubirParaNuvem) {
+            precisaSubirAposBoot = true;
+          }
           atualizarBadges();
         }
       });
+      if (resCarga && resCarga.__erroAuth) {
+        erroAuthBoot = true;
+      }
+    }
+
+    if (erroAuthBoot) {
+      return;
     }
 
     // Libera a sincronização contínua com a nuvem APENAS agora, com os dados da nuvem confirmados
     sincronizacaoNuvemHabilitada = true;
+
+    // Se havia alterações locais preservadas (ex: após relogar por 401 ou queda de rede), envia imediatamente para a nuvem
+    const tidBoot = window.ERP_CLOUD && typeof window.ERP_CLOUD.obterTenantId === 'function' ? window.ERP_CLOUD.obterTenantId() : null;
+    if (precisaSubirAposBoot || (tidBoot && window.ERP_CLOUD && typeof window.ERP_CLOUD.temSyncPendente === 'function' && window.ERP_CLOUD.temSyncPendente(tidBoot))) {
+      salvarEstado(true);
+    }
 
     // 4. Inicia a escuta em tempo real apenas para este tenant autenticado
     configurarEscutaNuvemRealtime();
@@ -1408,7 +1494,7 @@
     });
   }
 
-  function exibirGatekeeperAutenticacao() {
+  function exibirGatekeeperAutenticacao(avisoSessao = '') {
     // Garante que o painel do ERP continue 100% invisível
     document.body.classList.remove('texfy-authenticated');
     const erpContainer = document.querySelector('.erp-container');
@@ -1461,7 +1547,7 @@
 
         <div style="padding: 24px;">
           <!-- Alerta Dinâmico -->
-          <div id="gateAlertBox" style="display: none;"></div>
+          <div id="gateAlertBox" style="display: ${avisoSessao ? 'block' : 'none'};${avisoSessao ? 'background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:12.5px;font-weight:600;line-height:1.45;' : ''}"></div>
 
           <!-- FORMULÁRIO 1: ENTRAR (PADRÃO PARA QUEM JÁ É CLIENTE OU PRIMEIRO ACESSO) -->
           <form id="gateFormLogin" style="display: flex; flex-direction: column; gap: 14px;">
@@ -1619,6 +1705,11 @@
         </div>
       </div>
     `;
+
+    if (avisoSessao) {
+      const boxAviso = gatekeeper.querySelector('#gateAlertBox');
+      if (boxAviso) boxAviso.textContent = avisoSessao;
+    }
 
     // Vincular Eventos do Gatekeeper
         // Atalho de login de teste para localhost
@@ -2108,8 +2199,22 @@
     const badge = document.getElementById('cloudStatusBadge');
     if (badge) {
       badge.style.cursor = 'pointer';
-      badge.title = 'Clique para configurar ou ver o status do Banco na Nuvem (Firebase / Firestore)';
+      badge.title = 'Clique para configurar ou ver o status do Banco na Nuvem';
       badge.addEventListener('click', () => {
+        const est = (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterEstadoSyncNuvem === 'function')
+          ? window.ERP_CLOUD.obterEstadoSyncNuvem()
+          : null;
+        if (est && est.status === 'auth_expired') {
+          exibirGatekeeperAutenticacao(est.mensagem || 'Sua sessão expirou (401). Faça login novamente para sincronizar os dados preservados.');
+          return;
+        }
+        if (est && (est.status === 'erro' || est.status === 'payload_too_large')) {
+          if (window.ERP_CLOUD && typeof window.ERP_CLOUD.tentarReenviarPendente === 'function') {
+            mostrarToast('Tentando reenviar alterações pendentes para a nuvem...', 'blue');
+            window.ERP_CLOUD.tentarReenviarPendente();
+            return;
+          }
+        }
         if (window.ERP_CLOUD && typeof window.ERP_CLOUD.abrirModalConfigNuvem === 'function') {
           window.ERP_CLOUD.abrirModalConfigNuvem();
         }
@@ -2128,11 +2233,12 @@
           } else {
             db = migrarOuPreservarBanco(novoDb, window.ERP_INITIAL_DATA);
           }
+          descompactarBancoEmMemoria(db);
           sincronizarPedidosComFinanceiro(db);
-          // Salva no storage local sem disparar loop de eco de rede
+          // Salva no storage local já compactado sem disparar loop de eco de rede
           try {
             const k = obterChaveStorageTenant();
-            localStorage.setItem(k, JSON.stringify(db));
+            localStorage.setItem(k, JSON.stringify(compactarBancoParaStorage(db)));
           } catch (e) { }
           atualizarBadges();
           navegarPara(abaAtiva);
@@ -14008,9 +14114,12 @@
           const base64 = await comprimirImagemDataUrl(file, 1200, 1600, 0.82);
           if (base64) {
             dadosBase.itens[idx].mockupUrl = base64;
+            dadosBase.itens[idx].mockupUploadPersonalizado = true;
+            dadosBase.ultimaModificacaoMs = Date.now();
             if (idx === 0) {
               mockupDataUrl = base64;
               dadosBase.mockupUrl = base64;
+              dadosBase.mockupUploadPersonalizado = true;
             }
             const img = document.getElementById(`previewMockupAvanco_${idx}`);
             if (img) img.src = base64;
@@ -14037,6 +14146,7 @@
           mockupDataUrl = base64Otimizado;
           dadosBase.mockupUrl = base64Otimizado;
           dadosBase.mockupUploadPersonalizado = true;
+          dadosBase.ultimaModificacaoMs = Date.now();
           if (Array.isArray(dadosBase.itens) && dadosBase.itens.length > 0) {
             dadosBase.itens[0].mockupUrl = base64Otimizado;
             dadosBase.itens[0].mockupUploadPersonalizado = true;
@@ -16463,12 +16573,23 @@
                 }
               }
               if (os.itens && os.itens[idx]) {
+                const agoraMock = Date.now();
                 os.itens[idx].mockupUrl = b64;
-                if (p && p.itens && p.itens[idx]) p.itens[idx].mockupUrl = b64;
+                os.itens[idx].mockupUploadPersonalizado = true;
+                os.ultimaModificacaoMs = agoraMock;
+                if (p && p.itens && p.itens[idx]) {
+                  p.itens[idx].mockupUrl = b64;
+                  p.itens[idx].mockupUploadPersonalizado = true;
+                }
                 if (idx === 0) {
                   os.mockupUrl = b64;
-                  if (p) p.mockupUrl = b64;
+                  os.mockupUploadPersonalizado = true;
+                  if (p) {
+                    p.mockupUrl = b64;
+                    p.mockupUploadPersonalizado = true;
+                  }
                 }
+                if (p) p.ultimaModificacaoMs = agoraMock;
                 salvarEstado(true);
                 mostrarToast(`✓ Mockup do Modelo #${idx + 1} atualizado em alta definição!`, 'green');
                 const corpo = document.getElementById('corpoModalFichaDoc');
@@ -16513,14 +16634,23 @@
               }
             }
             if (os.itens && os.itens[idx]) {
+              const agoraMock = Date.now();
               os.itens[idx].mockupUrl = b64;
+              os.itens[idx].mockupUploadPersonalizado = true;
+              os.ultimaModificacaoMs = agoraMock;
               if (p && p.itens && p.itens[idx]) {
                 p.itens[idx].mockupUrl = b64;
+                p.itens[idx].mockupUploadPersonalizado = true;
               }
               if (idx === 0) {
                 os.mockupUrl = b64;
-                if (p) p.mockupUrl = b64;
+                os.mockupUploadPersonalizado = true;
+                if (p) {
+                  p.mockupUrl = b64;
+                  p.mockupUploadPersonalizado = true;
+                }
               }
+              if (p) p.ultimaModificacaoMs = agoraMock;
               salvarEstado(true);
               mostrarToast(`✓ Mockup do Modelo #${idx + 1} atualizado em alta definição!`, 'green');
               fecharModal();
@@ -36291,7 +36421,8 @@
             : `Ordem interna destinada a ${setorDestino}. Total de ${totalPecasMod} peças de ${modNome}. Seguir especificações de grade e tolerância industrial de 2mm.`,
           statusBordado: os.statusBordado || "Pendente",
           statusCostura: os.statusCostura || "Pendente",
-          statusAcabamento: os.statusAcabamento || "Pendente"
+          statusAcabamento: os.statusAcabamento || "Pendente",
+          ultimaModificacaoMs: Date.now()
         };
 
         subOrdens.push(subOS);
@@ -36312,6 +36443,7 @@
       os.desmembrada = true;
       os.subOrdensGeradas = subOrdens.map(s => s.id);
       os.etapaAtual = 'Repartida';
+      os.ultimaModificacaoMs = Date.now();
 
       // Remove todas as sub-OSs antigas desta OS antes de inserir as novas
       const idsSubNovas = new Set(subOrdens.map(s => s.id));

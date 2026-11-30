@@ -713,6 +713,29 @@ module.exports = async function handler(req, res) {
     }
 
     // ========================================================================
+    // 2B. CONSULTA LEVE DE VERSÃO (CHECK_VERSION) PARA POLLING ENTRE PCs
+    // ========================================================================
+    if (action === 'check_version') {
+      const tokenPayload = verifySessionToken(body.sessionToken || req.headers['x-texfy-token']);
+      if (!tokenPayload || !tokenPayload.tenant_id) {
+        return res.status(401).json({ sucesso: false, erro: 'Sessão não autenticada.' });
+      }
+
+      const tId = tokenPayload.tenant_id;
+      const verRes = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tId)}&select=ultima_atualizacao_ms`);
+      if (!verRes || !verRes.ok) {
+        return res.status(502).json({ sucesso: false, erro: 'Falha ao consultar versão na nuvem.' });
+      }
+      const rows = verRes.data;
+      const tRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      return res.status(200).json({
+        sucesso: true,
+        found: Boolean(tRow),
+        ultima_atualizacao_ms: tRow ? (Number(tRow.ultima_atualizacao_ms) || 0) : 0
+      });
+    }
+
+    // ========================================================================
     // 3. LEITURA ISOLADA DO BANCO DO TENANT (LOAD) COM RBAC NO SERVIDOR
     // ========================================================================
     if (action === 'load_tenant') {
@@ -722,7 +745,11 @@ module.exports = async function handler(req, res) {
       }
 
       const tId = tokenPayload.tenant_id;
-      const { data: rows } = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tId)}&select=tenant_id,empresa,db,ultima_atualizacao_ms`);
+      const loadRes = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tId)}&select=tenant_id,empresa,db,ultima_atualizacao_ms`);
+      if (!loadRes || !loadRes.ok) {
+        return res.status(502).json({ sucesso: false, erro: 'Falha ao ler dados do banco na nuvem.' });
+      }
+      const rows = loadRes.data;
       const tRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
 
       if (!tRow) {
@@ -757,7 +784,15 @@ module.exports = async function handler(req, res) {
       }
 
       // Busca estado atual no Supabase para preservar hashes de senha e coleções restritas
-      const { data: rows } = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tId)}&select=tenant_id,empresa,db`);
+      const selectRes = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tId)}&select=tenant_id,empresa,db`);
+      if (!selectRes || !selectRes.ok) {
+        return res.status(502).json({
+          sucesso: false,
+          erro: 'Falha ao consultar estado atual no banco de dados. Gravação abortada por segurança.',
+          statusSupabase: selectRes ? selectRes.status : 0
+        });
+      }
+      const rows = selectRes.data;
       const tRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
 
       const empExistente = (tRow && tRow.empresa) ? tRow.empresa : {};
@@ -821,6 +856,31 @@ module.exports = async function handler(req, res) {
         const numerosCliente = new Set(resultado.map(x => x && x.numero != null ? String(x.numero) : null).filter(Boolean));
         const nfeioIdsCliente = new Set(resultado.map(x => x && x.nfeioId ? String(x.nfeioId) : null).filter(Boolean));
 
+        const preservarMockupsItem = (vencedor, perdedor) => {
+          if (!vencedor || typeof vencedor !== 'object') return vencedor;
+          const res = { ...vencedor };
+          if (!res.mockupRemovidoExplicitamente && perdedor && typeof perdedor === 'object') {
+            const mockValido = (v) => typeof v === 'string' && v.trim().length > 0;
+            if (!mockValido(res.mockupUrl) && mockValido(perdedor.mockupUrl)) {
+              res.mockupUrl = perdedor.mockupUrl;
+              if (perdedor.mockupUploadPersonalizado) res.mockupUploadPersonalizado = true;
+            }
+            if (Array.isArray(res.itens) && Array.isArray(perdedor.itens)) {
+              res.itens = res.itens.map((it, idx) => {
+                if (!it || typeof it !== 'object') return it;
+                const itPerd = perdedor.itens[idx];
+                if (!mockValido(it.mockupUrl) && itPerd && mockValido(itPerd.mockupUrl)) {
+                  const novoIt = { ...it, mockupUrl: itPerd.mockupUrl };
+                  if (itPerd.mockupUploadPersonalizado) novoIt.mockupUploadPersonalizado = true;
+                  return novoIt;
+                }
+                return it;
+              });
+            }
+          }
+          return res;
+        };
+
         listaNuvem.forEach(itemNuvem => {
           const k = obterChave(itemNuvem);
           if (!k) return;
@@ -834,10 +894,15 @@ module.exports = async function handler(req, res) {
             const itemCli = mapaCliente.get(k);
             const tsNuvem = Number(itemNuvem.ultimaModificacaoMs || itemNuvem.updatedAtMs || 0);
             const tsCli = Number(itemCli.ultimaModificacaoMs || itemCli.updatedAtMs || 0);
-            // Se tsNuvem > tsCli (inclusive quando tsCli for 0/ausente e tsNuvem > 0), a nuvem vence!
-            if (tsNuvem > tsCli) {
-              const idx = resultado.findIndex(r => obterChave(r) === k);
-              if (idx >= 0) resultado[idx] = { ...itemCli, ...itemNuvem };
+            const idx = resultado.findIndex(r => obterChave(r) === k);
+            if (idx >= 0) {
+              if (tsNuvem > tsCli) {
+                // Se tsNuvem > tsCli, a nuvem vence, mas nunca sobrescreve mockup válido com ""
+                resultado[idx] = preservarMockupsItem({ ...itemCli, ...itemNuvem }, itemCli);
+              } else {
+                // Se cliente vence ou empata, garante que mockup válido da nuvem não seja apagado por ""
+                resultado[idx] = preservarMockupsItem(itemCli, itemNuvem);
+              }
             }
           }
         });
@@ -916,36 +981,61 @@ module.exports = async function handler(req, res) {
         dbFinal.equipe = dbExistente.equipe || [];
       }
 
-      // BLINDAGEM DE BANCO DE DADOS: Remove binários pesados de artes (somente Mockups 3x4/A4 ficam salvos)
+      // BLINDAGEM DE BANCO DE DADOS: Remove binários pesados de artes e deduplica mockups entre Pedido/Itens/OS
+      const mapaPedidosSync = new Map();
       if (Array.isArray(dbFinal.pedidos)) {
         dbFinal.pedidos.forEach(p => {
+          if (!p) return;
+          if (p.numero != null) mapaPedidosSync.set(`num:${p.numero}`, p);
+          if (p.id) mapaPedidosSync.set(`id:${p.id}`, p);
           if (Array.isArray(p.artesAnexadas)) {
             p.artesAnexadas.forEach(a => {
               delete a.arquivoDataUrl;
               delete a.arquivoDataUrlOriginal;
             });
           }
+          if (p.mockupUrl && typeof p.mockupUrl === 'string' && p.mockupUrl.length > 2000 && Array.isArray(p.itens)) {
+            p.itens.forEach(it => {
+              if (it && typeof it.mockupUrl === 'string' && it.mockupUrl === p.mockupUrl) {
+                it.mockupUrl = '__REF_MOCKUP_PEDIDO__';
+              }
+            });
+          }
         });
       }
       if (Array.isArray(dbFinal.ordensServico)) {
+        const deduplicarListaItensOs = (lista, p) => {
+          if (!Array.isArray(lista) || !p) return;
+          lista.forEach((it, idx) => {
+            if (!it || typeof it.mockupUrl !== 'string' || it.mockupUrl.length <= 2000) return;
+            if (p.mockupUrl && it.mockupUrl === p.mockupUrl) {
+              it.mockupUrl = '__REF_MOCKUP_PEDIDO__';
+            } else if (Array.isArray(p.itens) && p.itens[idx] && p.itens[idx].mockupUrl === it.mockupUrl) {
+              it.mockupUrl = `__REF_MOCKUP_ITEM_${idx}__`;
+            }
+          });
+        };
+
         dbFinal.ordensServico.forEach(os => {
+          if (!os) return;
           if (Array.isArray(os.artesAplicacao)) {
             os.artesAplicacao.forEach(a => {
               delete a.arquivoDataUrl;
               delete a.arquivoDataUrlOriginal;
             });
           }
-          if (os.mockupUrl && os.mockupUrl.startsWith('data:') && Array.isArray(dbFinal.pedidos)) {
-            const p = dbFinal.pedidos.find(ped => ped.numero == os.pedidoNumero || ped.id === os.pedidoId);
-            if (p && p.mockupUrl === os.mockupUrl) {
-              os.mockupUrl = '__REF_MOCKUP_PEDIDO__';
-            }
+          const p = (os.pedidoNumero != null ? mapaPedidosSync.get(`num:${os.pedidoNumero}`) : null) ||
+            (os.pedidoId ? mapaPedidosSync.get(`id:${os.pedidoId}`) : null);
+          if (os.mockupUrl && typeof os.mockupUrl === 'string' && os.mockupUrl.startsWith('data:') && p && p.mockupUrl === os.mockupUrl) {
+            os.mockupUrl = '__REF_MOCKUP_PEDIDO__';
           }
+          deduplicarListaItensOs(os.itens, p);
+          deduplicarListaItensOs(os.itensOriginaisBackup, p);
         });
       }
 
       const agora = Date.now();
-      await sbFetch('erp_tenants', {
+      const saveRes = await sbFetch('erp_tenants', {
         method: 'POST',
         headers: { 'Prefer': 'resolution=merge-duplicates' },
         body: JSON.stringify({
@@ -957,6 +1047,15 @@ module.exports = async function handler(req, res) {
           updated_at: new Date().toISOString()
         })
       });
+
+      if (!saveRes || !saveRes.ok) {
+        console.error('[SYNC_TENANT] Falha ao persistir no Supabase:', saveRes ? saveRes.status : 0, saveRes ? saveRes.raw : 'sem resposta');
+        return res.status(502).json({
+          sucesso: false,
+          erro: 'Falha ao persistir dados no banco de dados na nuvem.',
+          statusSupabase: saveRes ? saveRes.status : 0
+        });
+      }
 
       return res.status(200).json({ sucesso: true, ultima_atualizacao_ms: agora });
     }

@@ -530,6 +530,49 @@
   let ultimaAtualizacaoRemota = 0;
   let gatewayApiIndisponivelLocal = false;
 
+  const LIMITE_PAYLOAD_VERCEL_BYTES = Math.floor(4.2 * 1024 * 1024);
+  const ALERTA_PAYLOAD_BYTES = Math.floor(3.2 * 1024 * 1024);
+  let estadoSyncNuvem = { status: 'ok', codigoHttp: 200, mensagem: '', timestamp: 0, payloadBytes: 0 };
+  let pollVersionInterval = null;
+  let realtimeCallbackRegistrado = null;
+  let checkVersionEmAndamento = false;
+  let ultimoCheckVersionMs = 0;
+  let listenersVisibilidadeRegistrados = false;
+  let ultimoDbPendente = null;
+
+  function obterChaveSyncPendente(tenantId) {
+    return tenantId ? ('TEXFY_SYNC_PENDENTE_' + tenantId) : null;
+  }
+
+  function marcarSyncPendente(tenantId, pendente) {
+    try {
+      const k = obterChaveSyncPendente(tenantId);
+      if (!k) return;
+      if (pendente) {
+        localStorage.setItem(k, String(Date.now()));
+      } else {
+        localStorage.removeItem(k);
+      }
+    } catch (e) {}
+  }
+
+  function temSyncPendente(tenantId) {
+    try {
+      const t = tenantId || obterTenantId();
+      const k = obterChaveSyncPendente(t);
+      return Boolean(k && localStorage.getItem(k));
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function calcularTamanhoBytesUtf8(str) {
+    try {
+      if (typeof Blob !== 'undefined') return new Blob([str]).size;
+    } catch (e) {}
+    return String(str || '').length;
+  }
+
   function isAmbienteLocalhost() {
     return typeof window !== 'undefined' &&
       (window.location.hostname === 'localhost' ||
@@ -1277,6 +1320,10 @@ with check (true);
 
     // Camada Segura (/api/erp-security): Filtra dados financeiros por cargo no servidor e oculta hashes
     const sessionToken = await garantirTokenSessao();
+    if (!sessionToken && navigator.onLine && !isAmbienteLocalhost()) {
+      tratarSessaoExpiradaPreservandoDados(true);
+      return { __erroAuth: true };
+    }
     if (sessionToken && navigator.onLine) {
       try {
         const resp = await fetch('/api/erp-security', {
@@ -1288,31 +1335,46 @@ with check (true);
           registrarBloqueioLocalSemApi('Carga do banco');
           return null;
         }
-        if (resp && resp.ok) {
-          const resData = await resp.json();
-          if (resData && resData.sucesso && resData.found && resData.db) {
-            if (resData.empresa) salvarEmpresaConfig(resData.empresa);
-            if (resData.perfilAssinado) definirPerfilAtivo(resData.perfilAssinado);
-            let dbFinal = resData.db;
-            try {
-              const chaveTenant = 'texfy_erp_tenant_' + tenantId;
-              const rawLocal = localStorage.getItem(chaveTenant) || localStorage.getItem('texfy_erp_prod_v8');
-              if (rawLocal) {
-                const dbLocal = JSON.parse(rawLocal);
-                if (dbLocal && Array.isArray(dbLocal.pedidos)) {
-                  dbFinal = fundirBancosCompletos(dbLocal, resData.db);
+        if (resp && resp.status === 401) {
+          tratarSessaoExpiradaPreservandoDados(true);
+          return { __erroAuth: true };
+        }
+        if (!resp || !resp.ok) {
+          registrarFalhaSync(resp ? resp.status : 0, 'Não foi possível carregar dados atualizados da nuvem.', null);
+          return null;
+        }
+        const resData = await resp.json();
+        if (resData && resData.sucesso && resData.found && resData.db) {
+          if (resData.empresa) salvarEmpresaConfig(resData.empresa);
+          if (resData.perfilAssinado) definirPerfilAtivo(resData.perfilAssinado);
+          ultimaAtualizacaoRemota = Number(resData.ultima_atualizacao_ms) || Date.now();
+          let dbFinal = resData.db;
+          let precisaSubirParaNuvem = temSyncPendente(tenantId);
+          try {
+            const chaveTenant = 'texfy_erp_tenant_' + tenantId;
+            const rawLocal = localStorage.getItem(chaveTenant) || localStorage.getItem('texfy_erp_prod_v8');
+            if (rawLocal) {
+              const dbLocal = JSON.parse(rawLocal);
+              if (dbLocal && Array.isArray(dbLocal.pedidos)) {
+                if (!precisaSubirParaNuvem) {
+                  precisaSubirParaNuvem = temAlteracoesLocaisNaoNaNuvem(dbLocal, resData.db);
                 }
+                dbFinal = fundirBancosCompletos(dbLocal, resData.db);
               }
-            } catch (eLoc) {}
-            if (typeof onSucesso === 'function') onSucesso(dbFinal);
-            return dbFinal;
-          }
+            }
+          } catch (eLoc) {}
+          estadoSyncNuvem = { status: 'ok', codigoHttp: 200, mensagem: '', timestamp: Date.now(), payloadBytes: 0 };
+          ocultarBannerStatusNuvem();
+          atualizarStatusNuvem();
+          if (typeof onSucesso === 'function') onSucesso(dbFinal, { precisaSubirParaNuvem });
+          return dbFinal;
         }
       } catch (eSec) {
         if (isAmbienteLocalhost()) {
           registrarBloqueioLocalSemApi('Carga do banco');
         } else {
           console.warn('Aviso ao carregar tenant via gateway seguro:', eSec);
+          registrarFalhaSync(0, 'Sem conexão para carregar dados da nuvem. Exibindo dados locais.', null);
         }
       }
     }
@@ -1422,16 +1484,52 @@ with check (true);
   // ==========================================================================
   // MOTOR DE FUSÃO INTELIGENTE BIDIRECIONAL & PREVENÇÃO TOTAL DE PERDA DE DADOS
   // ==========================================================================
-  function fundirColecaoPorId(localLista = [], remotaLista = [], chaveId = 'id') {
+  function preservarMockupsMesclado(mesclado, itemLocal, itemRemoto) {
+    if (!mesclado || typeof mesclado !== 'object' || mesclado.mockupRemovidoExplicitamente) return mesclado;
+    const mockValido = (v) => typeof v === 'string' && v.trim().length > 0;
+    if (!mockValido(mesclado.mockupUrl)) {
+      const origem = (itemLocal && mockValido(itemLocal.mockupUrl)) ? itemLocal
+        : (itemRemoto && mockValido(itemRemoto.mockupUrl)) ? itemRemoto : null;
+      if (origem) {
+        mesclado.mockupUrl = origem.mockupUrl;
+        if (origem.mockupUploadPersonalizado) mesclado.mockupUploadPersonalizado = true;
+      }
+    }
+    if (Array.isArray(mesclado.itens)) {
+      mesclado.itens = mesclado.itens.map((it, idx) => {
+        if (!it || typeof it !== 'object' || mockValido(it.mockupUrl)) return it;
+        const mLoc = itemLocal && Array.isArray(itemLocal.itens) ? itemLocal.itens[idx] : null;
+        const mRem = itemRemoto && Array.isArray(itemRemoto.itens) ? itemRemoto.itens[idx] : null;
+        const origemIt = (mLoc && mockValido(mLoc.mockupUrl)) ? mLoc
+          : (mRem && mockValido(mRem.mockupUrl)) ? mRem : null;
+        if (origemIt) {
+          const copia = Object.assign({}, it, { mockupUrl: origemIt.mockupUrl });
+          if (origemIt.mockupUploadPersonalizado) copia.mockupUploadPersonalizado = true;
+          return copia;
+        }
+        return it;
+      });
+    }
+    return mesclado;
+  }
+
+  function fundirColecaoPorId(localLista = [], remotaLista = [], chaveId = 'id', excluidosSet = null) {
     if (!Array.isArray(localLista)) localLista = [];
     if (!Array.isArray(remotaLista)) remotaLista = [];
+
+    const ehExcluido = (it) => {
+      if (!it || typeof it !== 'object' || !excluidosSet || excluidosSet.size === 0) return false;
+      if (it.id != null && excluidosSet.has(String(it.id))) return true;
+      if (it.numero != null && excluidosSet.has('num:' + it.numero)) return true;
+      return false;
+    };
 
     const mapa = new Map();
     const chavePorNumero = new Map();
 
     // 1. Carrega itens da nuvem
     remotaLista.forEach(item => {
-      if (!item) return;
+      if (!item || ehExcluido(item)) return;
       const id = String(item[chaveId] || item.numero || item.id || JSON.stringify(item));
       mapa.set(id, item);
       if (item.numero != null) chavePorNumero.set(String(item.numero), id);
@@ -1439,7 +1537,7 @@ with check (true);
 
     // 2. Mescla itens locais de forma não-destrutiva
     localLista.forEach(item => {
-      if (!item) return;
+      if (!item || ehExcluido(item)) return;
       let id = String(item[chaveId] || item.numero || item.id || JSON.stringify(item));
       if (!mapa.has(id) && item.numero != null && chavePorNumero.has(String(item.numero))) {
         id = chavePorNumero.get(String(item.numero));
@@ -1465,6 +1563,7 @@ with check (true);
           // Se ambos têm mesmo timestamp (ou 0), prioriza o estado mais avançado
           mesclado = Object.assign({}, existente, item);
         }
+        mesclado = preservarMockupsMesclado(mesclado, item, existente);
         // BLINDAGEM ANTI-REGRESSÃO DE QUARENTENA: Se o pedido já foi aprovado em local OU remoto, NUNCA volta para Quarentena!
         if (item.quarentenaAprovada === true || existente.quarentenaAprovada === true ||
             (item.status && item.status !== 'Quarentena' && existente.status === 'Quarentena') ||
@@ -1528,30 +1627,36 @@ with check (true);
     const base = Object.assign({}, remoto, local);
     delete base.primeResetProducaoDefinitivo;
 
+    const excluidosGlobaisSet = new Set([
+      ...(Array.isArray(local.registrosExcluidosIds) ? local.registrosExcluidosIds : []),
+      ...(Array.isArray(remoto.registrosExcluidosIds) ? remoto.registrosExcluidosIds : [])
+    ].map(x => String(x)));
+    base.registrosExcluidosIds = Array.from(excluidosGlobaisSet).slice(-1000);
+
     // Fusão blindada de todas as coleções operacionais
-    base.pedidos = fundirColecaoPorId(local.pedidos, remoto.pedidos, 'id');
-    base.clientes = fundirColecaoPorId(local.clientes, remoto.clientes, 'id');
-    base.ordensServico = fundirColecaoPorId(local.ordensServico, remoto.ordensServico, 'id');
-    base.lancamentosFinanceiros = fundirColecaoPorId(local.lancamentosFinanceiros, remoto.lancamentosFinanceiros, 'id');
-    base.quarentena = fundirColecaoPorId(local.quarentena, remoto.quarentena, 'id');
-    base.despesasFixas = fundirColecaoPorId(local.despesasFixas, remoto.despesasFixas, 'id');
-    base.compras = fundirColecaoPorId(local.compras, remoto.compras, 'id');
-    base.costureiras = fundirColecaoPorId(local.costureiras, remoto.costureiras, 'id');
-    base.prestadores = fundirColecaoPorId(local.prestadores, remoto.prestadores, 'id');
-    base.equipe = fundirColecaoPorId(local.equipe, remoto.equipe, 'id');
+    base.pedidos = fundirColecaoPorId(local.pedidos, remoto.pedidos, 'id', excluidosGlobaisSet);
+    base.clientes = fundirColecaoPorId(local.clientes, remoto.clientes, 'id', excluidosGlobaisSet);
+    base.ordensServico = fundirColecaoPorId(local.ordensServico, remoto.ordensServico, 'id', excluidosGlobaisSet);
+    base.lancamentosFinanceiros = fundirColecaoPorId(local.lancamentosFinanceiros, remoto.lancamentosFinanceiros, 'id', excluidosGlobaisSet);
+    base.quarentena = fundirColecaoPorId(local.quarentena, remoto.quarentena, 'id', excluidosGlobaisSet);
+    base.despesasFixas = fundirColecaoPorId(local.despesasFixas, remoto.despesasFixas, 'id', excluidosGlobaisSet);
+    base.compras = fundirColecaoPorId(local.compras, remoto.compras, 'id', excluidosGlobaisSet);
+    base.costureiras = fundirColecaoPorId(local.costureiras, remoto.costureiras, 'id', excluidosGlobaisSet);
+    base.prestadores = fundirColecaoPorId(local.prestadores, remoto.prestadores, 'id', excluidosGlobaisSet);
+    base.equipe = fundirColecaoPorId(local.equipe, remoto.equipe, 'id', excluidosGlobaisSet);
     const excluidosProdSet = new Set([
       ...(Array.isArray(local.produtosExcluidosIds) ? local.produtosExcluidosIds : []),
       ...(Array.isArray(remoto.produtosExcluidosIds) ? remoto.produtosExcluidosIds : [])
     ]);
     base.produtosExcluidosIds = Array.from(excluidosProdSet);
-    base.produtosBase = fundirColecaoPorId(local.produtosBase, remoto.produtosBase, 'id').filter(p => !excluidosProdSet.has(p.id));
-    base.estoque = fundirColecaoPorId(local.estoque, remoto.estoque, 'id');
+    base.produtosBase = fundirColecaoPorId(local.produtosBase, remoto.produtosBase, 'id', excluidosGlobaisSet).filter(p => !excluidosProdSet.has(p.id));
+    base.estoque = fundirColecaoPorId(local.estoque, remoto.estoque, 'id', excluidosGlobaisSet);
     // Se na nuvem as notas foram expurgadas/revertidas (length === 0), respeita a nuvem
     if (Array.isArray(remoto.notasFiscais) && remoto.notasFiscais.length === 0) {
       base.notasFiscais = [];
       if (local) local.notasFiscais = [];
     } else {
-      base.notasFiscais = fundirColecaoPorId(local.notasFiscais, remoto.notasFiscais, 'id');
+      base.notasFiscais = fundirColecaoPorId(local.notasFiscais, remoto.notasFiscais, 'id', excluidosGlobaisSet);
     }
 
     if (!base.configFiscal) base.configFiscal = {};
@@ -1586,6 +1691,266 @@ with check (true);
     return base;
   }
 
+  function temAlteracoesLocaisNaoNaNuvem(dbLocal, dbRemoto) {
+    if (!dbLocal || typeof dbLocal !== 'object') return false;
+    if (!dbRemoto || typeof dbRemoto !== 'object') return true;
+    const excluidosRem = new Set((Array.isArray(dbRemoto.registrosExcluidosIds) ? dbRemoto.registrosExcluidosIds : []).map(x => String(x)));
+    const colecoes = ['pedidos', 'ordensServico', 'clientes'];
+    for (const col of colecoes) {
+      const locList = Array.isArray(dbLocal[col]) ? dbLocal[col] : [];
+      const remList = Array.isArray(dbRemoto[col]) ? dbRemoto[col] : [];
+      if (locList.length === 0) continue;
+      const mapaRem = new Map();
+      remList.forEach(r => {
+        if (!r || typeof r !== 'object') return;
+        const ts = Number(r.ultimaModificacaoMs || r.updatedAtMs || 0);
+        if (r.id != null) mapaRem.set(String(r.id), ts);
+        if (r.numero != null) mapaRem.set('num:' + r.numero, ts);
+      });
+      for (const item of locList) {
+        if (!item || typeof item !== 'object') continue;
+        const idStr = item.id != null ? String(item.id) : null;
+        const numStr = item.numero != null ? ('num:' + item.numero) : null;
+        if ((idStr && excluidosRem.has(idStr)) || (numStr && excluidosRem.has(numStr))) continue;
+        const temNaNuvem = (idStr && mapaRem.has(idStr)) || (numStr && mapaRem.has(numStr));
+        if (!temNaNuvem) return true;
+        const tsRem = idStr && mapaRem.has(idStr) ? mapaRem.get(idStr) : mapaRem.get(numStr);
+        const tsLoc = Number(item.ultimaModificacaoMs || item.updatedAtMs || 0);
+        if (tsLoc > (tsRem + 500)) return true;
+      }
+    }
+    return false;
+  }
+
+  function obterEstadoSyncNuvem() {
+    return Object.assign({}, estadoSyncNuvem);
+  }
+
+  function ocultarBannerStatusNuvem() {
+    const existing = document.getElementById('texfySyncErrorBanner');
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+  }
+
+  function renderizarBannerStatusNuvem() {
+    if (typeof document === 'undefined' || !document.body) return;
+    if (!estadoSyncNuvem || estadoSyncNuvem.status === 'ok') {
+      ocultarBannerStatusNuvem();
+      return;
+    }
+
+    let banner = document.getElementById('texfySyncErrorBanner');
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'texfySyncErrorBanner';
+      document.body.appendChild(banner);
+    }
+
+    const isAuth = estadoSyncNuvem.status === 'auth_expired';
+    const is413 = estadoSyncNuvem.status === 'payload_too_large';
+    banner.style.cssText = 'position:fixed;top:12px;right:16px;z-index:999999;max-width:440px;width:calc(100% - 32px);background:#fef2f2;border:1.5px solid #ef4444;border-radius:12px;padding:12px 14px;box-shadow:0 12px 30px rgba(185,28,28,0.22);color:#7f1d1d;font-family:Inter,system-ui,sans-serif;font-size:13px;line-height:1.45;';
+
+    banner.innerHTML = `
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
+        <div style="flex:1;">
+          <div id="texfySyncBannerTitle" style="font-weight:800;font-size:13.5px;color:#991b1b;margin-bottom:4px;"></div>
+          <div id="texfySyncBannerMsg" style="color:#7f1d1d;font-size:12.5px;"></div>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:10px;">
+            <button type="button" id="btnTexfySyncBannerAction" style="background:#dc2626;color:#fff;border:none;border-radius:7px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;"></button>
+            <button type="button" id="btnTexfySyncBannerClose" style="background:transparent;color:#991b1b;border:1px solid #fca5a5;border-radius:7px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;">Fechar</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const titleEl = banner.querySelector('#texfySyncBannerTitle');
+    const msgEl = banner.querySelector('#texfySyncBannerMsg');
+    const actBtn = banner.querySelector('#btnTexfySyncBannerAction');
+    const closeBtn = banner.querySelector('#btnTexfySyncBannerClose');
+
+    if (titleEl) {
+      titleEl.textContent = isAuth
+        ? 'Sessão expirada — sincronização pausada'
+        : (is413 ? 'Limite de 4,5 MB excedido na nuvem (HTTP 413)' : 'Falha ao salvar na nuvem');
+    }
+    if (msgEl) {
+      msgEl.textContent = estadoSyncNuvem.mensagem || 'Não foi possível enviar suas alterações para o servidor. Os dados continuam salvos neste navegador.';
+    }
+    if (actBtn) {
+      actBtn.textContent = isAuth ? 'Fazer Login Agora' : 'Tentar Novamente';
+      actBtn.onclick = () => {
+        if (isAuth) {
+          tratarSessaoExpiradaPreservandoDados(true);
+        } else {
+          tentarReenviarPendente();
+        }
+      };
+    }
+    if (closeBtn) {
+      closeBtn.onclick = () => ocultarBannerStatusNuvem();
+    }
+  }
+
+  function tratarSessaoExpiradaPreservandoDados(abrirTelaLogin) {
+    const tenantId = obterTenantId();
+    if (tenantId) marcarSyncPendente(tenantId, true);
+
+    salvarTokenSessao(null);
+    usuarioAutenticado = null;
+    try {
+      sessionStorage.removeItem(STORAGE_KEY_AUTH_USER);
+      localStorage.removeItem('TEXFY_ERP_PERSISTENT_SESSION');
+      localStorage.removeItem('TEXFY_ERP_USER_SESSION');
+      localStorage.removeItem(STORAGE_KEY_AUTH_USER);
+    } catch (e) {}
+
+    estadoSyncNuvem = {
+      status: 'auth_expired',
+      codigoHttp: 401,
+      mensagem: 'Sua sessão expirou (401). Seus dados locais foram preservados neste computador — faça login novamente para enviar as alterações para a nuvem.',
+      timestamp: Date.now(),
+      payloadBytes: 0
+    };
+    atualizarStatusNuvem();
+    renderizarBannerStatusNuvem();
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('texfy:sync-auth-expired', {
+        detail: {
+          abrirTelaLogin: Boolean(abrirTelaLogin),
+          mensagem: estadoSyncNuvem.mensagem
+        }
+      }));
+    }
+  }
+
+  function registrarFalhaSync(statusHttp, mensagem, dbAtual, payloadBytes = 0) {
+    const tenantId = obterTenantId();
+    if (dbAtual) {
+      ultimoDbPendente = dbAtual;
+    }
+    if (tenantId) {
+      marcarSyncPendente(tenantId, true);
+    }
+    estadoSyncNuvem = {
+      status: statusHttp === 413 ? 'payload_too_large' : 'erro',
+      codigoHttp: Number(statusHttp) || 0,
+      mensagem: mensagem || 'Erro ao sincronizar dados com a nuvem.',
+      timestamp: Date.now(),
+      payloadBytes: Number(payloadBytes) || 0
+    };
+    atualizarStatusNuvem();
+    renderizarBannerStatusNuvem();
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('texfy:sync-error', {
+        detail: {
+          status: estadoSyncNuvem.codigoHttp,
+          mensagem: estadoSyncNuvem.mensagem,
+          payloadBytes: estadoSyncNuvem.payloadBytes
+        }
+      }));
+    }
+  }
+
+  async function tentarReenviarPendente() {
+    const dbParaEnviar = ultimoDbPendente || (window.ERP && typeof window.ERP.obterDb === 'function' ? window.ERP.obterDb() : null);
+    if (!dbParaEnviar) {
+      return { sucesso: false, erro: 'Nenhum banco local disponível para reenvio.' };
+    }
+    return sincronizarImediatoComNuvem(dbParaEnviar);
+  }
+
+  async function executarPushGateway(dbAtual, contextoLog) {
+    const tenantId = obterTenantId();
+    const sessionToken = await garantirTokenSessao();
+    if (!sessionToken) {
+      if (isAmbienteLocalhost()) {
+        console.warn('[ISOLAMENTO LOCAL] Gravação na nuvem bloqueada em localhost/127.0.0.1 sem gateway/sessão configurada.');
+        atualizarStatusNuvem();
+        return { sucesso: false, bloqueadoLocal: true, erro: 'Gravação direta na nuvem bloqueada em localhost.' };
+      }
+      tratarSessaoExpiradaPreservandoDados(false);
+      return { sucesso: false, status: 401, erro: 'Sessão não autenticada.' };
+    }
+
+    const bodyStr = JSON.stringify({
+      action: 'sync_tenant',
+      sessionToken,
+      empresa: obterEmpresaConfig(),
+      db: dbAtual
+    });
+    const payloadBytes = calcularTamanhoBytesUtf8(bodyStr);
+    const payloadMb = (payloadBytes / 1048576).toFixed(2);
+
+    if (payloadBytes > ALERTA_PAYLOAD_BYTES) {
+      console.warn(`[SYNC] Atenção: payload pesado (${payloadMb} MB).`);
+    }
+    if (payloadBytes > LIMITE_PAYLOAD_VERCEL_BYTES) {
+      const msg413 = `O tamanho dos dados (${payloadMb} MB) ultrapassou o limite de 4,5 MB da nuvem. Compacte mockups antigos antes de reenviar.`;
+      console.error('[SYNC]', msg413);
+      registrarFalhaSync(413, msg413, dbAtual, payloadBytes);
+      return { sucesso: false, status: 413, payloadBytes, erro: msg413 };
+    }
+
+    try {
+      const resp = await fetch('/api/erp-security', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Texfy-Token': sessionToken },
+        body: bodyStr
+      });
+      if (resp && resp.status === 404 && isAmbienteLocalhost()) {
+        registrarBloqueioLocalSemApi(contextoLog);
+        return { sucesso: false, bloqueadoLocal: true, erro: 'Gravação na nuvem bloqueada em localhost (API 404).' };
+      }
+      if (resp && resp.status === 401) {
+        tratarSessaoExpiradaPreservandoDados(false);
+        return { sucesso: false, status: 401, payloadBytes, erro: 'Sessão não autenticada (401).' };
+      }
+      if (resp && resp.status === 413) {
+        const msg413Resp = `A nuvem recusou o envio por excesso de tamanho (${payloadMb} MB / limite 4,5 MB).`;
+        registrarFalhaSync(413, msg413Resp, dbAtual, payloadBytes);
+        return { sucesso: false, status: 413, payloadBytes, erro: msg413Resp };
+      }
+      if (!resp || !resp.ok) {
+        let msgErro = `Erro HTTP ${resp ? resp.status : 0} ao salvar na nuvem.`;
+        try {
+          const errJson = await resp.json();
+          if (errJson && errJson.erro) msgErro = `${errJson.erro} (HTTP ${resp.status})`;
+        } catch (eJson) {}
+        console.error('[SYNC] Falha ao gravar na nuvem:', resp ? resp.status : 0, msgErro);
+        registrarFalhaSync(resp ? resp.status : 0, msgErro, dbAtual, payloadBytes);
+        return { sucesso: false, status: resp ? resp.status : 0, payloadBytes, erro: msgErro };
+      }
+
+      let resData = null;
+      try {
+        resData = await resp.json();
+      } catch (eOkJson) {}
+
+      if (!resData || resData.sucesso !== true) {
+        const msgInesp = (resData && resData.erro) ? resData.erro : 'Resposta inesperada do servidor ao salvar.';
+        registrarFalhaSync(resp.status, msgInesp, dbAtual, payloadBytes);
+        return { sucesso: false, status: resp.status, payloadBytes, erro: msgInesp };
+      }
+
+      ultimaAtualizacaoRemota = Number(resData.ultima_atualizacao_ms) || Date.now();
+      ultimoDbPendente = null;
+      if (tenantId) marcarSyncPendente(tenantId, false);
+      estadoSyncNuvem = { status: 'ok', codigoHttp: 200, mensagem: '', timestamp: Date.now(), payloadBytes };
+      ocultarBannerStatusNuvem();
+      atualizarStatusNuvem();
+      return { sucesso: true, ultima_atualizacao_ms: ultimaAtualizacaoRemota, payloadBytes };
+    } catch (eSync) {
+      if (isAmbienteLocalhost()) {
+        registrarBloqueioLocalSemApi(contextoLog);
+        return { sucesso: false, bloqueadoLocal: true, erro: 'Gravação na nuvem bloqueada em localhost (API offline).' };
+      }
+      console.error(`[SYNC] Exceção de rede (${contextoLog}):`, eSync);
+      registrarFalhaSync(0, 'Sem resposta da nuvem (erro de rede). Suas alterações ficaram salvas neste navegador para reenvio.', dbAtual, payloadBytes);
+      return { sucesso: false, status: 0, payloadBytes, erro: eSync.message || 'Erro de rede' };
+    }
+  }
+
   // --- SINCRONIZAÇÃO EM NUVEM IMEDIATA (SEM DEBOUNCE - USADA EM CADASTROS CRÍTICOS / LOGOUT) ---
   async function sincronizarImediatoComNuvem(dbAtual) {
     if (syncDebounceTimer) {
@@ -1608,57 +1973,27 @@ with check (true);
     }
     const provedor = obterProvedorAtivo();
     if (provedor === 'local' || !navigator.onLine) {
+      if (!navigator.onLine) {
+        ultimoDbPendente = dbAtual;
+        marcarSyncPendente(tenantId, true);
+      }
       atualizarStatusNuvem();
-      return { sucesso: true };
+      return { sucesso: true, offlinePendente: !navigator.onLine };
     }
     if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) {
       registrarBloqueioLocalSemApi('Sincronização imediata');
       return { sucesso: false, bloqueadoLocal: true, erro: 'Gravação na nuvem bloqueada em localhost sem API configurada.' };
     }
 
-    const agora = Date.now();
-    ultimaAtualizacaoRemota = agora;
-
     definirTextoStatusNuvem('🔄 Gravando na nuvem...', '#dbeafe', '#1d4ed8');
-
-    const sessionToken = await garantirTokenSessao();
-    if (sessionToken && navigator.onLine) {
-      try {
-        const resp = await fetch('/api/erp-security', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Texfy-Token': sessionToken },
-          body: JSON.stringify({
-            action: 'sync_tenant',
-            sessionToken,
-            empresa: obterEmpresaConfig(),
-            db: dbAtual
-          })
-        });
-        if (resp && resp.ok) {
-          atualizarStatusNuvem();
-          return { sucesso: true };
-        }
-        if (resp && resp.status === 404 && isAmbienteLocalhost()) {
-          registrarBloqueioLocalSemApi('Sincronização imediata');
-          return { sucesso: false, bloqueadoLocal: true, erro: 'Gravação na nuvem bloqueada em localhost (API 404).' };
-        }
-      } catch (eSyncSec) {
-        if (isAmbienteLocalhost()) {
-          registrarBloqueioLocalSemApi('Sincronização imediata');
-          return { sucesso: false, bloqueadoLocal: true, erro: 'Gravação na nuvem bloqueada em localhost (API offline).' };
-        }
-        console.warn('Aviso ao sincronizar via gateway seguro:', eSyncSec);
-      }
-    }
-
-    if (isAmbienteLocalhost()) {
-      console.warn('[ISOLAMENTO LOCAL] Gravação na nuvem bloqueada em localhost/127.0.0.1 sem gateway/sessão configurada.');
-      atualizarStatusNuvem();
-      return { sucesso: false, bloqueadoLocal: true, erro: 'Gravação direta na nuvem bloqueada em localhost.' };
+    const resultadoPush = await executarPushGateway(dbAtual, 'Sincronização imediata');
+    if (resultadoPush.sucesso || resultadoPush.bloqueadoLocal || resultadoPush.status === 401 || resultadoPush.status === 413 || resultadoPush.status >= 400 || resultadoPush.status === 0) {
+      return resultadoPush;
     }
 
     if (provedor === 'firebase' && firestoreDb) {
       try {
+        const agora = Date.now();
         const docRef = firestoreDb.collection('empresas_erp').doc(tenantId);
         await docRef.set({
           db: dbAtual,
@@ -1667,17 +2002,17 @@ with check (true);
           versaoErp: "8.4.0",
           dispositivo: navigator.userAgent.substring(0, 40)
         }, { merge: true });
+        ultimaAtualizacaoRemota = agora;
         atualizarStatusNuvem();
         return { sucesso: true };
       } catch (e) {
         console.warn('Exceção ao sincronizar Firebase imediato:', e);
-        atualizarStatusNuvem();
+        registrarFalhaSync(0, e.message, dbAtual);
         return { sucesso: false, erro: e.message };
       }
     }
 
-    atualizarStatusNuvem();
-    return { sucesso: false, erro: 'Gateway /api/erp-security não autenticado para sincronização.' };
+    return resultadoPush;
   }
 
   // --- SINCRONIZAÇÃO EM NUVEM (DEBOUNCE 1.2s COM GUARDA ANTI-PERDA DE DADOS) ---
@@ -1698,6 +2033,10 @@ with check (true);
     }
     const provedor = obterProvedorAtivo();
     if (provedor === 'local' || !navigator.onLine) {
+      if (!navigator.onLine) {
+        ultimoDbPendente = dbAtual;
+        marcarSyncPendente(tenantId, true);
+      }
       atualizarStatusNuvem();
       return;
     }
@@ -1711,49 +2050,17 @@ with check (true);
     definirTextoStatusNuvem('🔄 Sincronizando...', '#dbeafe', '#1d4ed8');
 
     syncDebounceTimer = setTimeout(async () => {
-      const tenantId = obterTenantId();
-      if (!tenantId) return;
-      const agora = Date.now();
-      ultimaAtualizacaoRemota = agora;
-
-      const sessionToken = await garantirTokenSessao();
-      if (sessionToken && navigator.onLine) {
-        try {
-          const resp = await fetch('/api/erp-security', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Texfy-Token': sessionToken },
-            body: JSON.stringify({
-              action: 'sync_tenant',
-              sessionToken,
-              empresa: obterEmpresaConfig(),
-              db: dbAtual
-            })
-          });
-          if (resp && resp.ok) {
-            atualizarStatusNuvem();
-            return;
-          }
-          if (resp && resp.status === 404 && isAmbienteLocalhost()) {
-            registrarBloqueioLocalSemApi('Sincronização automática');
-            return;
-          }
-        } catch (eDebSec) {
-          if (isAmbienteLocalhost()) {
-            registrarBloqueioLocalSemApi('Sincronização automática');
-            return;
-          }
-        }
-      }
-
-      if (isAmbienteLocalhost()) {
-        console.warn('[ISOLAMENTO LOCAL] Sincronização automática bloqueada em localhost/127.0.0.1 sem API configurada.');
-        atualizarStatusNuvem();
+      const tenantAtual = obterTenantId();
+      if (!tenantAtual) return;
+      const resPush = await executarPushGateway(dbAtual, 'Sincronização automática');
+      if (resPush.sucesso || resPush.bloqueadoLocal || resPush.status === 401 || resPush.status === 413 || resPush.status >= 400 || resPush.status === 0) {
         return;
       }
 
       if (provedor === 'firebase' && firestoreDb) {
         try {
-          const docRef = firestoreDb.collection('empresas_erp').doc(tenantId);
+          const agora = Date.now();
+          const docRef = firestoreDb.collection('empresas_erp').doc(tenantAtual);
           docRef.set({
             db: dbAtual,
             empresa: obterEmpresaConfig(),
@@ -1761,19 +2068,82 @@ with check (true);
             versaoErp: "8.4.0",
             dispositivo: navigator.userAgent.substring(0, 40)
           }, { merge: true }).then(() => {
+            ultimaAtualizacaoRemota = agora;
             atualizarStatusNuvem();
           }).catch(err => {
             console.warn('Erro ao salvar no Firestore (mantendo local):', err);
-            atualizarStatusNuvem();
+            registrarFalhaSync(0, err.message, dbAtual);
           });
         } catch (e) {
           console.warn('Exceção ao sincronizar Firebase:', e);
-          atualizarStatusNuvem();
+          registrarFalhaSync(0, e.message, dbAtual);
         }
-      } else {
-        atualizarStatusNuvem();
       }
     }, 1200);
+  }
+
+  async function verificarVersaoRemotaEPuxar(forcar = false) {
+    if (isModoDemo() || !navigator.onLine || checkVersionEmAndamento) return false;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
+    if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) return false;
+    const tenantId = obterTenantId();
+    if (!tenantId) return false;
+    const agora = Date.now();
+    if (!forcar && (agora - ultimoCheckVersionMs) < 3000) return false;
+    const sTok = obterTokenSessao();
+    if (!sTok) return false;
+
+    checkVersionEmAndamento = true;
+    ultimoCheckVersionMs = agora;
+    try {
+      const verResp = await fetch('/api/erp-security', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Texfy-Token': sTok },
+        body: JSON.stringify({ action: 'check_version', sessionToken: sTok })
+      });
+      if (verResp && verResp.status === 404 && isAmbienteLocalhost()) {
+        registrarBloqueioLocalSemApi('Verificação de versão');
+        return false;
+      }
+      if (verResp && verResp.status === 401) {
+        tratarSessaoExpiradaPreservandoDados(false);
+        return false;
+      }
+      if (!verResp || !verResp.ok) return false;
+      const verData = await verResp.json();
+      if (!verData || !verData.sucesso || !verData.found) return false;
+      const tsRemoto = Number(verData.ultima_atualizacao_ms) || 0;
+      if (tsRemoto > (ultimaAtualizacaoRemota + 500)) {
+        const loadResp = await fetch('/api/erp-security', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Texfy-Token': sTok },
+          body: JSON.stringify({ action: 'load_tenant', sessionToken: sTok })
+        });
+        if (loadResp && loadResp.status === 401) {
+          tratarSessaoExpiradaPreservandoDados(false);
+          return false;
+        }
+        if (loadResp && loadResp.ok) {
+          const loadData = await loadResp.json();
+          if (loadData && loadData.sucesso && loadData.found && loadData.db) {
+            ultimaAtualizacaoRemota = Number(loadData.ultima_atualizacao_ms) || tsRemoto || Date.now();
+            if (typeof realtimeCallbackRegistrado === 'function') {
+              realtimeCallbackRegistrado(loadData.db);
+            }
+            definirTextoStatusNuvem('Nuvem Sincronizada', '#ecfdf5', '#047857');
+            setTimeout(atualizarStatusNuvem, 2000);
+            return true;
+          }
+        }
+      }
+    } catch (eChk) {
+      if (isAmbienteLocalhost()) {
+        registrarBloqueioLocalSemApi('Verificação de versão');
+      }
+    } finally {
+      checkVersionEmAndamento = false;
+    }
+    return false;
   }
 
   // --- ESCUTA EM TEMPO REAL ---
@@ -1791,6 +2161,27 @@ with check (true);
       return;
     }
 
+    realtimeCallbackRegistrado = onAtualizacaoRemota;
+
+    // Polling leve de versão a cada 25 segundos enquanto a aba estiver visível
+    if (pollVersionInterval) clearInterval(pollVersionInterval);
+    pollVersionInterval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        verificarVersaoRemotaEPuxar(false);
+      }
+    }, 25000);
+
+    // Re-verificação imediata ao focar a janela ou voltar para a aba
+    if (!listenersVisibilidadeRegistrados && typeof window !== 'undefined' && typeof document !== 'undefined') {
+      listenersVisibilidadeRegistrados = true;
+      window.addEventListener('focus', () => verificarVersaoRemotaEPuxar(false));
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          verificarVersaoRemotaEPuxar(false);
+        }
+      });
+    }
+
     // Carga inicial segura exclusiva via Gateway /api/erp-security
     const sTok = obterTokenSessao();
     if (sTok && navigator.onLine) {
@@ -1803,6 +2194,11 @@ with check (true);
           registrarBloqueioLocalSemApi('Carga inicial');
           return null;
         }
+        if (r && r.status === 401) {
+          tratarSessaoExpiradaPreservandoDados(false);
+          return null;
+        }
+        if (!r || !r.ok) return null;
         return r.json();
       }).then(resData => {
         if (resData && resData.sucesso && resData.found && resData.db) {
@@ -1914,6 +2310,23 @@ with check (true);
       return;
     }
 
+    if (estadoSyncNuvem && estadoSyncNuvem.status && estadoSyncNuvem.status !== 'ok') {
+      badge.style.background = '#fef2f2';
+      badge.style.color = '#b91c1c';
+      badge.style.borderColor = '#fca5a5';
+      const dot = badge.querySelector('span:first-child');
+      if (dot) dot.style.background = '#dc2626';
+      if (estadoSyncNuvem.status === 'auth_expired') {
+        txt.textContent = 'Sessão Expirada';
+      } else if (estadoSyncNuvem.status === 'payload_too_large') {
+        txt.textContent = 'Limite 4,5MB Excedido';
+      } else {
+        txt.textContent = 'Erro na Nuvem';
+      }
+      badge.title = estadoSyncNuvem.mensagem || 'Falha na sincronização com a nuvem. Clique para verificar.';
+      return;
+    }
+
     if (isNuvemAtiva()) {
       badge.style.background = '#ecfdf5';
       badge.style.color = '#047857';
@@ -1937,6 +2350,12 @@ with check (true);
     inicializarSupabase();
     inicializarFirebase();
     atualizarStatusNuvem();
+    const tid = obterTenantId();
+    if (tid && temSyncPendente(tid)) {
+      tentarReenviarPendente();
+    } else {
+      verificarVersaoRemotaEPuxar(true);
+    }
   });
   window.addEventListener('offline', atualizarStatusNuvem);
 
@@ -2221,6 +2640,10 @@ with check (true);
     // Estado Geral da Nuvem
     obterProvedorAtivo,
     isNuvemAtiva,
+    obterEstadoSyncNuvem,
+    temSyncPendente,
+    tentarReenviarPendente,
+    verificarVersaoRemotaEPuxar,
     sincronizarComNuvem,
     sincronizarImediatoComNuvem,
     iniciarEscutaRealtime,
