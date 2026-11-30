@@ -11,24 +11,60 @@
 
   // 1. Registra o Service Worker com auto-update forçado e limpeza de caches legados
   if ('serviceWorker' in navigator) {
+    const CURRENT_CACHE_NAME = 'texfy-erp-desktop-v10.2.0';
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let swReloadTriggered = false;
+
+    function recarregarComTravaAntiLoop() {
+      if (swReloadTriggered) return;
+      try {
+        const agora = Date.now();
+        const ultimoReload = parseInt(sessionStorage.getItem('TEXFY_SW_LAST_RELOAD_MS') || '0', 10) || 0;
+        if (agora - ultimoReload < 15000) {
+          console.warn('[PWA] Reload ignorado pela trava anti-loop (< 15s).');
+          return;
+        }
+        sessionStorage.setItem('TEXFY_SW_LAST_RELOAD_MS', String(agora));
+      } catch (e) {}
+      swReloadTriggered = true;
+      window.location.reload();
+    }
+
+    // Recarrega automaticamente quando uma nova versão do Service Worker assumir o controle
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) return;
+      console.log('[PWA] Nova versão do Service Worker assumiu o controle. Recarregando aplicação...');
+      recarregarComTravaAntiLoop();
+    });
+
     window.addEventListener('load', () => {
-      const swPath = './sw.js?v=10.1.17';
-      navigator.serviceWorker.register(swPath)
+      navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
         .then(reg => {
           console.log('[PWA] Service Worker registrado. Escopo:', reg.scope);
-          // Força verificação imediata de nova versão
-          reg.update();
+          // Força verificação imediata de nova versão ao abrir o app
+          reg.update().catch(() => {});
 
-          // Se um novo worker for instalado, atualiza para refletir mudanças do cabeçalho
+          if (reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+
+          // Se um novo worker for instalado, ativa imediatamente (controllerchange recarrega a tela)
           reg.addEventListener('updatefound', () => {
             const novoWorker = reg.installing;
             if (novoWorker) {
               novoWorker.addEventListener('statechange', () => {
                 if (novoWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                  console.log('[PWA] Nova versão do app instalada em segundo plano. Recarregando caches...');
-                  window.location.reload();
+                  console.log('[PWA] Nova versão instalada. Ativando atualização imediata...');
+                  novoWorker.postMessage({ type: 'SKIP_WAITING' });
                 }
               });
+            }
+          });
+
+          // Verifica atualização ao retornar para a janela do app instalado
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+              reg.update().catch(() => {});
             }
           });
         })
@@ -40,7 +76,7 @@
       if ('caches' in window) {
         caches.keys().then(keys => {
           keys.forEach(key => {
-            if (key.startsWith('texfy-erp-desktop-') && key !== 'texfy-erp-desktop-v10.1.17') {
+            if (key.startsWith('texfy-erp-desktop-') && key !== CURRENT_CACHE_NAME) {
               console.log('[PWA] Purgando cache antigo de versão anterior:', key);
               caches.delete(key);
             }
