@@ -27160,18 +27160,29 @@
     const temCloudEditado = empCloud && (empCloud._configuradoManual || (empCloud.cnpj && empCloud.cnpj !== '34.582.910/0001-44') || (empCloud.nomeFantasia && empCloud.nomeFantasia !== 'Texfy Confecções'));
     const temDbEditado = db && db.empresa && (db.empresa._configuradoManual || (db.empresa.cnpj && db.empresa.cnpj !== '34.582.910/0001-44') || (db.empresa.nomeFantasia && db.empresa.nomeFantasia !== 'Texfy Confecções'));
 
+    const limparIeFakeMock = (obj) => {
+      if (!obj || typeof obj !== 'object') return obj;
+      if (String(obj.ie || '').replace(/\D/g, '') === '109824712110') {
+        delete obj.ie;
+      }
+      if (String(obj.inscricaoEstadual || '').replace(/\D/g, '') === '109824712110') {
+        obj.inscricaoEstadual = '';
+      }
+      return obj;
+    };
+
     if (temCloudEditado) {
-      const merged = Object.assign({}, db.empresa || {}, empCloud);
+      const merged = limparIeFakeMock(Object.assign({}, db.empresa || {}, empCloud));
       if (db) db.empresa = merged;
       return merged;
     }
 
     if (temDbEditado) {
-      return Object.assign({}, db.empresa);
+      return limparIeFakeMock(Object.assign({}, db.empresa));
     }
 
-    if (db) db.empresa = Object.assign({}, empPadraoConta, db.empresa || {});
-    return empPadraoConta;
+    if (db) db.empresa = limparIeFakeMock(Object.assign({}, empPadraoConta, db.empresa || {}));
+    return limparIeFakeMock(empPadraoConta);
   }
 
   function reconciliarNotasFiscaisComSefaz(banco) {
@@ -27649,6 +27660,167 @@
     </svg>`;
   }
 
+  function separarEnderecoFiscal(logradouroRaw, numeroRaw, complementoRaw) {
+    let street = String(logradouroRaw || '').replace(/\s+/g, ' ').trim();
+    let number = String(numeroRaw || '').replace(/\s+/g, ' ').trim();
+    let complement = String(complementoRaw || '').replace(/\s+/g, ' ').trim();
+
+    function normalizarNumero(nStr) {
+      let n = String(nStr || '').trim();
+      n = n.replace(/^(n[º°o\.]*\s*)/i, '').trim();
+      if (/^\d+$/.test(n) && n.length >= 2 && n.length % 2 === 0) {
+        const half = n.slice(0, n.length / 2);
+        if (half === n.slice(n.length / 2)) n = half;
+      }
+      return n;
+    }
+
+    number = normalizarNumero(number);
+    street = street.replace(/(?:,\s*){2,}/g, ', ').replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+
+    const trailNumMatch = street.match(/,\s*(?:n[º°o\.]*\s*)?(\d{1,12}|s\/?n)\s*$/i);
+    if (trailNumMatch) {
+      const trailNum = normalizarNumero(trailNumMatch[1]);
+      if (!number || /^s\/?n$/i.test(number)) {
+        number = trailNum;
+      }
+      street = street.slice(0, trailNumMatch.index).replace(/[,\s-]+$/g, '').trim();
+    }
+
+    const parenMatches = [];
+    street = street.replace(/\(([^()]+)\)/g, (_, inner) => {
+      const clean = String(inner || '').trim();
+      if (clean) parenMatches.push(clean);
+      return '';
+    }).replace(/(?:,\s*){2,}/g, ', ').replace(/[,\s-]+$/g, '').trim();
+
+    const numPattern = /^(.*?)(?:,|\s+-)\s*(?:n[º°o\.]*\s*)?(\d{1,12}|s\/?n)(?:\s*(?:,|-|\/)\s*(.+))?$/i;
+    const mExplicit = street.match(numPattern);
+    if (mExplicit && mExplicit[1].trim().length >= 3) {
+      const parsedStreet = mExplicit[1].replace(/[,\s-]+$/g, '').trim();
+      const parsedNum = normalizarNumero(mExplicit[2]);
+      const parsedTail = String(mExplicit[3] || '').replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+      street = parsedStreet;
+      if (!number || /^s\/?n$/i.test(number) || number === parsedNum) {
+        number = parsedNum;
+      }
+      if (parsedTail) parenMatches.push(parsedTail);
+    } else {
+      const mNoComma = street.match(/^(.*?)\s+n[º°o\.]+\s*(\d{1,12}|s\/?n)(?:\s*[,-]?\s*(.+))?$/i);
+      if (mNoComma && mNoComma[1].trim().length >= 3) {
+        street = mNoComma[1].replace(/[,\s-]+$/g, '').trim();
+        const parsedNum = normalizarNumero(mNoComma[2]);
+        const parsedTail = String(mNoComma[3] || '').replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+        if (!number || /^s\/?n$/i.test(number) || number === parsedNum) {
+          number = parsedNum;
+        }
+        if (parsedTail) parenMatches.push(parsedTail);
+      } else if (number && !/^s\/?n$/i.test(number)) {
+        const escapedNum = number.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const dupRe = new RegExp(`(?:,|\\s+-|\\s+n[º°o\\.]*)\\s*${escapedNum}\\s*$`, 'i');
+        street = street.replace(dupRe, '').replace(/[,\s-]+$/g, '').trim();
+      }
+    }
+
+    const compPartes = [];
+    if (complement) compPartes.push(complement);
+    parenMatches.forEach(p => {
+      const limpo = p.replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+      if (limpo && !compPartes.some(c => c.toLowerCase() === limpo.toLowerCase())) {
+        compPartes.push(limpo);
+      }
+    });
+    complement = compPartes.join(' - ').slice(0, 60);
+
+    if (!number || /^s\/?n$/i.test(number)) number = 'S/N';
+
+    return {
+      logradouro: street.slice(0, 60),
+      numero: number.slice(0, 60),
+      complemento: complement
+    };
+  }
+
+  function formatarDataHoraBrasiliaSefaz(valorRaw, fallbackData = '', fallbackHora = '') {
+    const raw = String(valorRaw || '').trim();
+    if (!raw) {
+      return { data: fallbackData, hora: fallbackHora, completo: [fallbackData, fallbackHora].filter(Boolean).join(' ') };
+    }
+    const brFull = raw.match(/^(\d{2}\/\d{2}\/\d{4})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?/);
+    if (brFull && !raw.includes('T')) {
+      const h = brFull[2] ? (brFull[2].length === 5 ? brFull[2] + ':00' : brFull[2]) : fallbackHora;
+      return { data: brFull[1], hora: h, completo: [brFull[1], h].filter(Boolean).join(' ') };
+    }
+    const dt = new Date(raw);
+    if (!isNaN(dt.getTime())) {
+      try {
+        const parts = new Intl.DateTimeFormat('pt-BR', {
+          timeZone: 'America/Sao_Paulo',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false
+        }).formatToParts(dt);
+        const map = {};
+        parts.forEach(p => { map[p.type] = p.value; });
+        const data = `${map.day}/${map.month}/${map.year}`;
+        const hora = `${map.hour}:${map.minute}:${map.second}`;
+        return { data, hora, completo: `${data} ${hora}` };
+      } catch (e) {
+        const data = dt.toLocaleDateString('pt-BR');
+        const hora = dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        return { data, hora, completo: `${data} ${hora}` };
+      }
+    }
+    return { data: fallbackData || raw, hora: fallbackHora, completo: raw };
+  }
+
+  function extrairMetadadosXmlNfe(xmlStr) {
+    const xml = String(xmlStr || '');
+    if (!xml) return { dhEmi: '', dhRecbto: '', nProt: '', emitIe: '' };
+    const mDhEmi = xml.match(/<dhEmi>([^<]+)<\/dhEmi>/i);
+    const mDhRecbto = xml.match(/<dhRecbto>([^<]+)<\/dhRecbto>/i);
+    const mNProt = xml.match(/<nProt>([^<]+)<\/nProt>/i);
+    const mEmitBlock = xml.match(/<emit>([\s\S]*?)<\/emit>/i);
+    const mEmitIe = mEmitBlock ? mEmitBlock[1].match(/<IE>([^<]+)<\/IE>/i) : null;
+    return {
+      dhEmi: mDhEmi ? mDhEmi[1].trim() : '',
+      dhRecbto: mDhRecbto ? mDhRecbto[1].trim() : '',
+      nProt: mNProt ? mNProt[1].trim() : '',
+      emitIe: mEmitIe ? mEmitIe[1].trim() : ''
+    };
+  }
+
+  function formatarOrigemCstDanfe(item) {
+    const orig = String(item?.origem ?? item?.origin ?? '0').replace(/\D/g, '').slice(0, 1) || '0';
+    const raw = String(item?.csosn || item?.cst || '102').replace(/\D/g, '');
+    if (raw.length === 4) return raw;
+    if (raw.length === 3) return orig + raw;
+    if (raw.length === 2) return orig + raw;
+    return orig + '102';
+  }
+
+  function resolverIeEmitenteReal(nfe, emp) {
+    const metaXml = extrairMetadadosXmlNfe(nfe?.xmlOficial || nfe?.xmlGerado);
+    const candidatos = [
+      metaXml.emitIe,
+      nfe?.emitenteIe,
+      emp?.inscricaoEstadual,
+      emp?.ie
+    ];
+    for (const cand of candidatos) {
+      const str = String(cand || '').trim();
+      const digits = str.replace(/\D/g, '');
+      if (str && digits !== '109824712110' && (digits.length > 0 || str.toUpperCase() === 'ISENTO')) {
+        return str;
+      }
+    }
+    return '';
+  }
+
   function gerarXmlNfePadrao400(nfe, empresa) {
     const emp = empresa || db.empresa || {};
     const empCnpj = String(emp.cnpj || '34582910000144').replace(/\D/g, '');
@@ -27783,26 +27955,50 @@
           <xPais>BRASIL</xPais>
           <fone>${(emp.telefone || '11987654321').replace(/\D/g, '')}</fone>
         </enderEmit>
-        <IE>${(emp.ie || emp.inscricaoEstadual || '109824712110').replace(/\D/g, '')}</IE>
+        <IE>${resolverIeEmitenteReal(nfe, emp).replace(/\D/g, '')}</IE>
         <CRT>1</CRT>
       </emit>
       <dest>
         ${isCliCnpj ? `<CNPJ>${cliDoc}</CNPJ>` : `<CPF>${cliDoc}</CPF>`}
         <xNome><![CDATA[${nfe.cliente?.nome || 'Consumidor Final'}]]></xNome>
-        <enderDest>
-          <xLgr><![CDATA[${nfe.cliente?.endereco?.logradouro || 'Av. Principal'}]]></xLgr>
-          <nro>${nfe.cliente?.endereco?.numero || 'S/N'}</nro>
+        ${(() => {
+          const endXml = separarEnderecoFiscal(
+            nfe.cliente?.endereco?.logradouro || nfe.cliente?.endereco || '',
+            nfe.cliente?.endereco?.numero || '',
+            nfe.cliente?.endereco?.complemento || ''
+          );
+          return `<enderDest>
+          <xLgr><![CDATA[${endXml.logradouro || 'Rua Principal'}]]></xLgr>
+          <nro>${endXml.numero || 'S/N'}</nro>
+          ${endXml.complemento ? `<xCpl><![CDATA[${endXml.complemento}]]></xCpl>` : ''}
           <xBairro><![CDATA[${nfe.cliente?.endereco?.bairro || 'Centro'}]]></xBairro>
-          <cMun>3501608</cMun>
-          <xMun><![CDATA[${nfe.cliente?.endereco?.cidade || 'Americana'}]]></xMun>
-          <UF>${nfe.cliente?.endereco?.uf || 'SP'}</UF>
-          <CEP>${(nfe.cliente?.endereco?.cep || '13470000').replace(/\D/g, '')}</CEP>
+          <cMun>${nfe.cliente?.endereco?.ibge || nfe.cliente?.ibge || '4208203'}</cMun>
+          <xMun><![CDATA[${nfe.cliente?.endereco?.cidade || 'Itajaí'}]]></xMun>
+          <UF>${nfe.cliente?.endereco?.uf || emp.uf || 'SC'}</UF>
+          <CEP>${(nfe.cliente?.endereco?.cep || '').replace(/\D/g, '')}</CEP>
           <cPais>1058</cPais>
           <xPais>BRASIL</xPais>
           <fone>${(nfe.cliente?.telefone || '').replace(/\D/g, '')}</fone>
-        </enderDest>
-        <indIEDest>${nfe.cliente?.ie && nfe.cliente.ie !== 'ISENTO' ? '1' : '9'}</indIEDest>
-        ${nfe.cliente?.ie && nfe.cliente.ie !== 'ISENTO' ? `<IE>${nfe.cliente.ie.replace(/\D/g, '')}</IE>` : ''}
+        </enderDest>`;
+        })()}
+        ${(() => {
+          const ieCliStr = String(nfe.cliente?.ie || '').trim();
+          const ieCliDigits = ieCliStr.replace(/\D/g, '');
+          const indExplicito = String(nfe.cliente?.indIEDest || '').trim();
+          let indXml = '9';
+          if (indExplicito === '1' || indExplicito === '2' || indExplicito === '9') {
+            indXml = indExplicito;
+          } else if (isCliCnpj && ieCliDigits.length > 0 && ieCliStr.toUpperCase() !== 'ISENTO') {
+            indXml = '1';
+          }
+          if (indXml === '9' || !isCliCnpj) {
+            return `<indIEDest>9</indIEDest>`;
+          }
+          if (indXml === '2') {
+            return `<indIEDest>2</indIEDest>`;
+          }
+          return `<indIEDest>1</indIEDest>${ieCliDigits ? `\n        <IE>${ieCliDigits}</IE>` : ''}`;
+        })()}
         ${nfe.cliente?.email ? `<email>${nfe.cliente.email}</email>` : ''}
       </dest>
       ${itensXml}
@@ -27937,7 +28133,7 @@
               codigo: it.codigo || String(idx + 1),
               descricao: desc,
               ncm: String(it.ncm || '6109.90.00').replace(/\D/g, ''),
-              csosn: it.csosn || it.cst || '0102',
+              csosn: formatarOrigemCstDanfe(it),
               cfop: it.cfop || '5101',
               unidade: it.unidade || 'UN',
               quantidade: q,
@@ -27953,7 +28149,7 @@
             codigo: it.codigo || String(idx + 1),
             descricao: it.descricao || 'Produto Textil',
             ncm: String(it.ncm || '6109.90.00').replace(/\D/g, ''),
-            csosn: it.csosn || it.cst || '0102',
+            csosn: formatarOrigemCstDanfe(it),
             cfop: it.cfop || '5101',
             unidade: it.unidade || 'UN',
             quantidade: q,
@@ -27968,7 +28164,7 @@
           codigo: it.codigo || String(idx + 1),
           descricao: it.descricao || 'Produto Textil',
           ncm: String(it.ncm || '6109.90.00').replace(/\D/g, ''),
-          csosn: it.csosn || it.cst || '0102',
+          csosn: formatarOrigemCstDanfe(it),
           cfop: it.cfop || '5101',
           unidade: it.unidade || 'UN',
           quantidade: q,
@@ -28007,22 +28203,40 @@
     const pesoBrutoDanfe = Number(nfe.transporte?.pesoBruto) || Number(pedVinc?.transporte?.pesoBruto) || (String(nfe.numero) === '54' || String(pedVinc?.numero) === '115' ? 7.5 : (itens.reduce((acc, it) => acc + (parseFloat(it.quantidade) || 0), 0) * 0.28));
     const pesoLiquidoDanfe = Number(nfe.transporte?.pesoLiquido) || Number(pedVinc?.transporte?.pesoLiquido) || (String(nfe.numero) === '54' || String(pedVinc?.numero) === '115' ? 7.0 : (itens.reduce((acc, it) => acc + (parseFloat(it.quantidade) || 0), 0) * 0.28));
 
-    // Datas formatadas
-    const dataEmissaoRaw = nfe.dataEmissao || new Date().toLocaleDateString('pt-BR');
-    const dataEmissaoData = dataEmissaoRaw.split(' ')[0] || dataEmissaoRaw;
-    const dataEmissaoHora = dataEmissaoRaw.split(' ')[1] || (nfe.dataEmissaoHora || new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    // Datas e horas exatas da SEFAZ/NFe.io (prioridade: XML oficial -> ISO retornado pela SEFAZ -> campo salvo)
+    const metaXmlDanfe = extrairMetadadosXmlNfe(nfe.xmlOficial || nfe.xmlGerado);
+    const emiFmt = formatarDataHoraBrasiliaSefaz(
+      metaXmlDanfe.dhEmi || nfe.dataEmissaoIso || nfe.dadosSefaz?.issuedOn || nfe.dataEmissao,
+      new Date().toLocaleDateString('pt-BR'),
+      nfe.dataEmissaoHora || ''
+    );
+    const dataEmissaoData = emiFmt.data;
+    const dataEmissaoHora = emiFmt.hora || nfe.dataEmissaoHora || new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-    const dataSaidaData = (nfe.dataSaida || dataEmissaoData).split(' ')[0];
-    const dataSaidaHora = (nfe.dataSaidaHora || dataEmissaoHora);
+    const saiFmt = formatarDataHoraBrasiliaSefaz(nfe.dataSaida || dataEmissaoData, dataEmissaoData, nfe.dataSaidaHora || dataEmissaoHora);
+    const dataSaidaData = saiFmt.data || dataEmissaoData;
+    const dataSaidaHora = nfe.dataSaidaHora || saiFmt.hora || dataEmissaoHora;
 
-    const destNome = cli.razaoSocial || cli.nome || 'MINISTERIO ESSENCIA DE CRISTO';
-    const destDoc = cli.documento || cli.cnpj || cli.cpf || '53.986.663/0001-93';
-    const destIe = cli.ie || cli.inscricaoEstadual || '4791367273';
-    const destEnd = `${cli.endereco?.logradouro || cli.logradouro || 'MINAS GERAIS'}, ${cli.endereco?.numero || cli.numero || '90'}`;
-    const destBairro = cli.endereco?.bairro || cli.bairro || 'CORDEIROS';
-    const destCep = cli.endereco?.cep || cli.cep || '88310-523';
-    const destMun = cli.endereco?.cidade || cli.cidade || 'Itajaí';
-    const destUf = cli.endereco?.uf || cli.uf || 'SC';
+    const autFmt = formatarDataHoraBrasiliaSefaz(
+      metaXmlDanfe.dhRecbto || nfe.dataAutorizacaoIso || nfe.dadosSefaz?.authorization?.authorizedOn || nfe.dataAutorizacao || metaXmlDanfe.dhEmi || nfe.dataEmissaoIso || nfe.dataEmissao,
+      dataEmissaoData,
+      dataEmissaoHora
+    );
+
+    const endDestDanfe = separarEnderecoFiscal(
+      cli.endereco?.logradouro || cli.logradouro || cli.endereco || '',
+      cli.endereco?.numero || cli.numero || '',
+      cli.endereco?.complemento || cli.complemento || ''
+    );
+    const destNome = cli.razaoSocial || cli.nome || 'Consumidor Final';
+    const destDoc = cli.documento || cli.cnpj || cli.cpf || '';
+    const destIeRaw = String(cli.ie || cli.inscricaoEstadual || '').trim();
+    const destIe = (cli.indIEDest === '9' || !destIeRaw || destIeRaw.toUpperCase() === 'ISENTO') ? '' : destIeRaw;
+    const destEnd = [endDestDanfe.logradouro, endDestDanfe.numero, endDestDanfe.complemento].filter(Boolean).join(', ');
+    const destBairro = cli.endereco?.bairro || cli.bairro || '';
+    const destCep = cli.endereco?.cep || cli.cep || '';
+    const destMun = cli.endereco?.cidade || cli.cidade || '';
+    const destUf = cli.endereco?.uf || cli.uf || '';
     const destFone = cli.telefone || '';
 
     const empNome = emp.razaoSocial || emp.nomeFantasia || 'Empresa Emitente';
@@ -28032,11 +28246,12 @@
     const empMun = emp.cidade || '';
     const empUf = emp.uf || '';
     const empFone = emp.telefone || '';
-    const empIe = emp.ie || emp.inscricaoEstadual || '';
+    const empIe = resolverIeEmitenteReal(nfe, emp);
     const empCnpj = emp.cnpj || '';
     const empLogo = emp.logoUrl || '';
 
-    const protAut = nfe.protocolo ? `${nfe.protocolo} - ${dataEmissaoData} ${dataEmissaoHora}` : `242260499108975 - ${dataEmissaoData} ${dataEmissaoHora}`;
+    const protNumDanfe = metaXmlDanfe.nProt || nfe.protocolo || '';
+    const protAut = protNumDanfe ? `${protNumDanfe} - ${autFmt.data} ${autFmt.hora}` : '-';
     const natOp = nfe.naturezaOperacao || 'Venda de mercadoria';
 
     return `
@@ -28475,7 +28690,7 @@
                   <td class="text-mono" style="text-align: center;">${it.codigo || (idx + 1)}</td>
                   <td>${it.descricao}</td>
                   <td class="text-mono" style="text-align: center;">${String(it.ncm || '61099000').replace(/\D/g, '')}</td>
-                  <td class="text-mono" style="text-align: center;">${it.csosn || it.cst || '0102'}</td>
+                  <td class="text-mono" style="text-align: center;">${formatarOrigemCstDanfe(it)}</td>
                   <td class="text-mono" style="text-align: center;">${it.cfop || '5101'}</td>
                   <td class="text-mono" style="text-align: center;">${it.unidade || 'UN'}</td>
                   <td class="text-mono" style="text-align: right;">${formatarDecimais(it.quantidade, 4)}</td>
@@ -29833,10 +30048,11 @@
     let clienteNome = pedidoSelecionado?.clienteNome || '';
     let clienteDoc = '';
     let clienteIe = 'ISENTO';
+    let clienteIndIe = '9';
     let clienteTel = pedidoSelecionado?.clienteTelefone || '';
     let clienteEmail = '';
     let clienteIbge = '';
-    let clienteEndereco = { logradouro: '', numero: 'S/N', bairro: 'Centro', cidade: '', uf: (emp.uf || 'SC'), cep: '' };
+    let clienteEndereco = { logradouro: '', numero: 'S/N', complemento: '', bairro: 'Centro', cidade: '', uf: (emp.uf || 'SC'), cep: '' };
 
     if (pedidoSelecionado && clienteNome) {
       const nomeAlvo = (clienteNome || '').trim().toLowerCase();
@@ -29851,25 +30067,35 @@
       if (cliDb) {
         clienteDoc = cliDb.documento || cliDb.cnpj || cliDb.cpf || '';
         const docLimpo = String(clienteDoc).replace(/\D/g, '');
-        const ieEmitenteLimpa = String(emp.inscricaoEstadual || emp.ie || '263420248').replace(/\D/g, '');
+        const ieEmitenteLimpa = String(emp.inscricaoEstadual || emp.ie || '').replace(/\D/g, '');
         let ieCand = String(cliDb.ie || cliDb.inscricaoEstadual || '').trim();
         // Nunca permite usar a IE da própria fábrica emitente como IE do cliente destinatário
-        if (ieCand && ieCand.replace(/\D/g, '') === ieEmitenteLimpa && docLimpo !== String(emp.cnpj || '').replace(/\D/g, '')) {
+        if (ieCand && ieEmitenteLimpa && ieCand.replace(/\D/g, '') === ieEmitenteLimpa && docLimpo !== String(emp.cnpj || '').replace(/\D/g, '')) {
           ieCand = '';
         }
         if (!ieCand || ieCand.toUpperCase() === 'ISENTO') {
-          if (docLimpo === '62007964000119') ieCand = '264546407';
-          else if (docLimpo === '37482413000160') ieCand = '260549100';
-          else ieCand = 'ISENTO';
+          ieCand = 'ISENTO';
         }
         clienteIe = ieCand;
+        const ieCandDigits = ieCand.replace(/\D/g, '');
+        if (cliDb.indIEDest === '9' || docLimpo.length !== 14) {
+          clienteIndIe = '9';
+        } else if (cliDb.indIEDest === '2') {
+          clienteIndIe = '2';
+        } else if (ieCandDigits.length > 0 && ieCand.toUpperCase() !== 'ISENTO') {
+          clienteIndIe = '1';
+        } else {
+          clienteIndIe = '9';
+        }
         clienteTel = cliDb.telefone || clienteTel;
         clienteEmail = cliDb.email || '';
         clienteIbge = cliDb.ibge || '';
         if (cliDb.cidade) clienteEndereco.cidade = cliDb.cidade;
         if (cliDb.uf) clienteEndereco.uf = cliDb.uf;
-        if (cliDb.endereco) clienteEndereco.logradouro = cliDb.endereco;
-        if (cliDb.numero) clienteEndereco.numero = cliDb.numero;
+        const endSep = separarEnderecoFiscal(cliDb.endereco || cliDb.logradouro || '', cliDb.numero || '', cliDb.complemento || '');
+        if (endSep.logradouro) clienteEndereco.logradouro = endSep.logradouro;
+        if (endSep.numero) clienteEndereco.numero = endSep.numero;
+        if (endSep.complemento) clienteEndereco.complemento = endSep.complemento;
         if (cliDb.bairro) clienteEndereco.bairro = cliDb.bairro;
         if (cliDb.cep) clienteEndereco.cep = cliDb.cep;
       }
@@ -30009,7 +30235,7 @@
               <div style="font-size: 12px; font-weight: 800; color: #0f172a; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.5px;">
                 2. Destinatário / Tomador dos Uniformes
               </div>
-              <div class="form-row" style="display: grid; grid-template-columns: 2fr 1.3fr 1fr; gap: 10px; margin-bottom: 8px;">
+              <div class="form-row" style="display: grid; grid-template-columns: 2fr 1.2fr 1fr 1.2fr; gap: 10px; margin-bottom: 8px;">
                 <div class="form-group" style="margin-bottom: 0;">
                   <label class="form-label">Razão Social / Nome Completo *</label>
                   <input type="text" id="emitNfeCliNome" class="form-input font-bold" value="${clienteNome}" placeholder="Nome ou Razão Social do Cliente">
@@ -30021,6 +30247,14 @@
                 <div class="form-group" style="margin-bottom: 0;">
                   <label class="form-label">Inscrição Estadual</label>
                   <input type="text" id="emitNfeCliIe" name="nfe_dest_ie_no_autofill" autocomplete="off" class="form-input text-mono" value="${clienteIe}" placeholder="ISENTO ou Número">
+                </div>
+                <div class="form-group" style="margin-bottom: 0;">
+                  <label class="form-label">Indicador de IE (SEFAZ)</label>
+                  <select id="emitNfeCliIndIe" class="form-select">
+                    <option value="1" ${clienteIndIe === '1' ? 'selected' : ''}>1 - Contribuinte ICMS</option>
+                    <option value="2" ${clienteIndIe === '2' ? 'selected' : ''}>2 - Contribuinte Isento</option>
+                    <option value="9" ${clienteIndIe === '9' ? 'selected' : ''}>9 - Não Contribuinte</option>
+                  </select>
                 </div>
               </div>
 
@@ -30035,7 +30269,7 @@
                 </div>
               </div>
 
-              <div class="form-row" style="display: grid; grid-template-columns: 2.5fr 1fr 1.5fr 1.5fr 0.6fr 1fr; gap: 8px;">
+              <div class="form-row" style="display: grid; grid-template-columns: 2.2fr 0.7fr 1.3fr 1.2fr 1.2fr 0.5fr 0.9fr; gap: 8px;">
                 <div class="form-group" style="margin-bottom: 0;">
                   <label class="form-label">Logradouro</label>
                   <input type="text" id="emitNfeCliLgr" class="form-input" value="${clienteEndereco.logradouro}" placeholder="Rua / Av.">
@@ -30043,6 +30277,10 @@
                 <div class="form-group" style="margin-bottom: 0;">
                   <label class="form-label">Número</label>
                   <input type="text" id="emitNfeCliNum" class="form-input" value="${clienteEndereco.numero || 'S/N'}" placeholder="100">
+                </div>
+                <div class="form-group" style="margin-bottom: 0;">
+                  <label class="form-label">Complemento</label>
+                  <input type="text" id="emitNfeCliCompl" class="form-input" value="${clienteEndereco.complemento || ''}" placeholder="Bloco, Sala, Apto">
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
                   <label class="form-label">Bairro</label>
@@ -30497,24 +30735,45 @@
       });
     }
 
+    function atualizarIndicadorIeAutomatico(forcar = false) {
+      const selInd = modalEl.querySelector('#emitNfeCliIndIe');
+      if (!selInd) return;
+      if (!forcar && selInd.dataset.manual === '1') return;
+      const docDigits = String(modalEl.querySelector('#emitNfeCliDoc')?.value || '').replace(/\D/g, '');
+      const ieStr = String(modalEl.querySelector('#emitNfeCliIe')?.value || '').trim();
+      const ieDigits = ieStr.replace(/\D/g, '');
+      if (docDigits.length === 14 && ieDigits.length > 0 && ieStr.toUpperCase() !== 'ISENTO') {
+        selInd.value = '1';
+      } else {
+        selInd.value = '9';
+      }
+    }
+
+    const selIndIeModal = modalEl.querySelector('#emitNfeCliIndIe');
+    if (selIndIeModal) {
+      selIndIeModal.addEventListener('change', () => {
+        selIndIeModal.dataset.manual = '1';
+      });
+    }
+    const inpIeCliModal = modalEl.querySelector('#emitNfeCliIe');
+    if (inpIeCliModal) {
+      inpIeCliModal.addEventListener('input', () => atualizarIndicadorIeAutomatico(false));
+      inpIeCliModal.addEventListener('change', () => atualizarIndicadorIeAutomatico(false));
+    }
+
     // Enriquecimento e validação automática de Inscrição Estadual (IE), Endereço e Código IBGE via CNPJ.ws (evita Rejeição 232 / 234 - IE não vinculada ao CNPJ)
     async function enriquecerDestinatarioPorCnpj(docRaw, forcar = false) {
       const cnpjLimpo = String(docRaw || '').replace(/\D/g, '');
-      if (cnpjLimpo.length !== 14) return;
-
-      const inpIe = modalEl.querySelector('#emitNfeCliIe');
-      const ieEmitenteLimpa = String(emp.inscricaoEstadual || emp.ie || '263420248').replace(/\D/g, '');
-      // Se o campo de IE do destinatário contiver a IE da própria fábrica emitente (ex: 263420248 por autofill), limpa imediatamente
-      if (inpIe && inpIe.value.replace(/\D/g, '') === ieEmitenteLimpa && cnpjLimpo !== String(emp.cnpj || '').replace(/\D/g, '')) {
-        inpIe.value = '';
+      if (cnpjLimpo.length !== 14) {
+        atualizarIndicadorIeAutomatico(false);
+        return;
       }
 
-      if (cnpjLimpo === '62007964000119') {
-        if (inpIe) inpIe.value = '264546407';
-        clienteIbge = '4208203';
-      } else if (cnpjLimpo === '37482413000160') {
-        if (inpIe) inpIe.value = '260549100';
-        clienteIbge = '4208203';
+      const inpIe = modalEl.querySelector('#emitNfeCliIe');
+      const ieEmitenteLimpa = String(emp.inscricaoEstadual || emp.ie || '').replace(/\D/g, '');
+      // Se o campo de IE do destinatário contiver a IE da própria fábrica emitente por autofill, limpa imediatamente
+      if (inpIe && ieEmitenteLimpa && inpIe.value.replace(/\D/g, '') === ieEmitenteLimpa && cnpjLimpo !== String(emp.cnpj || '').replace(/\D/g, '')) {
+        inpIe.value = '';
       }
 
       try {
@@ -30538,7 +30797,7 @@
             const ieOficial = String(ieAtiva.inscricao_estadual).replace(/\D/g, '');
             const ieAtualDigits = inpIe.value.replace(/\D/g, '');
             const ieAtualPertenceAoCnpj = ieAtualDigits && ies.some(i => i.ativo && String(i.inscricao_estadual || '').replace(/\D/g, '') === ieAtualDigits);
-            // Se a IE estiver vazia, ISENTO, ou NÃO pertencer a este CNPJ (ex: autofill 263420248), substitui pela IE oficial do CNPJ!
+            // Se a IE estiver vazia, ISENTO, ou NÃO pertencer a este CNPJ, substitui pela IE oficial do CNPJ!
             if (!ieAtualPertenceAoCnpj || !inpIe.value.trim() || inpIe.value.trim().toUpperCase() === 'ISENTO' || forcar) {
               inpIe.value = ieOficial;
             }
@@ -30551,12 +30810,21 @@
         }
 
         const inpLgr = modalEl.querySelector('#emitNfeCliLgr');
-        if (inpLgr && (!inpLgr.value.trim() || forcar) && est.logradouro) {
-          inpLgr.value = `${est.tipo_logradouro ? est.tipo_logradouro + ' ' : ''}${est.logradouro}`.trim();
-        }
         const inpNum = modalEl.querySelector('#emitNfeCliNum');
-        if (inpNum && (!inpNum.value.trim() || inpNum.value === 'S/N' || forcar) && est.numero) {
-          inpNum.value = est.numero;
+        const inpCompl = modalEl.querySelector('#emitNfeCliCompl');
+        const endCnpjSep = separarEnderecoFiscal(
+          `${est.tipo_logradouro ? est.tipo_logradouro + ' ' : ''}${est.logradouro || ''}`,
+          est.numero || '',
+          est.complemento || ''
+        );
+        if (inpLgr && (!inpLgr.value.trim() || forcar) && endCnpjSep.logradouro) {
+          inpLgr.value = endCnpjSep.logradouro;
+        }
+        if (inpNum && (!inpNum.value.trim() || inpNum.value === 'S/N' || forcar) && endCnpjSep.numero && endCnpjSep.numero !== 'S/N') {
+          inpNum.value = endCnpjSep.numero;
+        }
+        if (inpCompl && (!inpCompl.value.trim() || forcar) && endCnpjSep.complemento) {
+          inpCompl.value = endCnpjSep.complemento;
         }
         const inpBairro = modalEl.querySelector('#emitNfeCliBairro');
         if (inpBairro && (!inpBairro.value.trim() || inpBairro.value === 'Centro' || forcar) && est.bairro) {
@@ -30588,6 +30856,7 @@
           }
           if (clienteIbge) cliCad.ibge = clienteIbge;
         }
+        atualizarIndicadorIeAutomatico(false);
       } catch (e) { }
     }
 
@@ -30595,6 +30864,7 @@
     if (inpDocCli) {
       inpDocCli.addEventListener('blur', () => enriquecerDestinatarioPorCnpj(inpDocCli.value, false));
       inpDocCli.addEventListener('input', () => {
+        atualizarIndicadorIeAutomatico(false);
         if (String(inpDocCli.value).replace(/\D/g, '').length === 14) {
           enriquecerDestinatarioPorCnpj(inpDocCli.value, false);
         }
@@ -30612,6 +30882,7 @@
       if (p) {
         modalEl.querySelector('#emitNfeCliNome').value = p.clienteNome || '';
         modalEl.querySelector('#emitNfeCliTel').value = p.clienteTelefone || '';
+        if (selIndIeModal) selIndIeModal.dataset.manual = '';
 
         // Busca cadastro completo do cliente (por ID, nome, nomeFantasia ou razaoSocial)
         const nomeAlvoSel = (p.clienteNome || '').trim().toLowerCase();
@@ -30626,27 +30897,32 @@
         if (cliCad) {
           const docCad = cliCad.documento || cliCad.cnpj || cliCad.cpf || '';
           const docDigits = String(docCad).replace(/\D/g, '');
-          const ieEmitenteLimpa = String(emp.inscricaoEstadual || emp.ie || '263420248').replace(/\D/g, '');
+          const ieEmitenteLimpa = String(emp.inscricaoEstadual || emp.ie || '').replace(/\D/g, '');
           let ieCad = String(cliCad.ie || cliCad.inscricaoEstadual || '').trim();
-          if (ieCad && ieCad.replace(/\D/g, '') === ieEmitenteLimpa && docDigits !== String(emp.cnpj || '').replace(/\D/g, '')) {
+          if (ieCad && ieEmitenteLimpa && ieCad.replace(/\D/g, '') === ieEmitenteLimpa && docDigits !== String(emp.cnpj || '').replace(/\D/g, '')) {
             ieCad = '';
           }
           if (!ieCad || ieCad.toUpperCase() === 'ISENTO') {
-            if (docDigits === '62007964000119') ieCad = '264546407';
-            else if (docDigits === '37482413000160') ieCad = '260549100';
-            else ieCad = 'ISENTO';
+            ieCad = 'ISENTO';
           }
           modalEl.querySelector('#emitNfeCliDoc').value = docCad;
           modalEl.querySelector('#emitNfeCliIe').value = ieCad;
           modalEl.querySelector('#emitNfeCliEmail').value = cliCad.email || '';
-          if (cliCad.endereco) modalEl.querySelector('#emitNfeCliLgr').value = cliCad.endereco;
-          if (cliCad.numero) modalEl.querySelector('#emitNfeCliNum').value = cliCad.numero;
+          const endCadSep = separarEnderecoFiscal(cliCad.endereco || cliCad.logradouro || '', cliCad.numero || '', cliCad.complemento || '');
+          if (modalEl.querySelector('#emitNfeCliLgr')) modalEl.querySelector('#emitNfeCliLgr').value = endCadSep.logradouro || '';
+          if (modalEl.querySelector('#emitNfeCliNum')) modalEl.querySelector('#emitNfeCliNum').value = endCadSep.numero || 'S/N';
+          if (modalEl.querySelector('#emitNfeCliCompl')) modalEl.querySelector('#emitNfeCliCompl').value = endCadSep.complemento || '';
           if (cliCad.bairro) modalEl.querySelector('#emitNfeCliBairro').value = cliCad.bairro;
           if (cliCad.cidade) modalEl.querySelector('#emitNfeCliCidade').value = cliCad.cidade;
           if (cliCad.uf) modalEl.querySelector('#emitNfeCliUf').value = cliCad.uf.toUpperCase();
           if (cliCad.cep) modalEl.querySelector('#emitNfeCliCep').value = cliCad.cep;
           if (cliCad.ibge) clienteIbge = cliCad.ibge;
-          if (String(docCad).replace(/\D/g, '').length === 14) {
+          if (cliCad.indIEDest === '9' || cliCad.indIEDest === '2' || cliCad.indIEDest === '1') {
+            if (selIndIeModal) selIndIeModal.value = cliCad.indIEDest;
+          } else {
+            atualizarIndicadorIeAutomatico(true);
+          }
+          if (docDigits.length === 14) {
             enriquecerDestinatarioPorCnpj(docCad, false);
           }
         }
@@ -30772,23 +31048,35 @@
           pedidoNumero: pedObj ? pedObj.numero : null,
           localEntrega: (pedObj && pedObj.enderecoEntrega?.diferente) ? JSON.parse(JSON.stringify(pedObj.enderecoEntrega)) : null,
           aliquotaSimples: cfg.aliquotaSimplesNacional || 4.5,
-          cliente: {
-            nome: cliNome,
-            documento: cliDoc,
-            ie: modalEl.querySelector('#emitNfeCliIe').value.trim() || 'ISENTO',
-            ibge: clienteIbge || '',
-            telefone: modalEl.querySelector('#emitNfeCliTel').value.trim(),
-            email: modalEl.querySelector('#emitNfeCliEmail').value.trim(),
-            endereco: {
-              logradouro: modalEl.querySelector('#emitNfeCliLgr').value.trim(),
-              numero: modalEl.querySelector('#emitNfeCliNum').value.trim(),
-              bairro: modalEl.querySelector('#emitNfeCliBairro').value.trim(),
-              cidade: modalEl.querySelector('#emitNfeCliCidade').value.trim(),
-              uf: (modalEl.querySelector('#emitNfeCliUf').value.trim() || 'SP').toUpperCase(),
-              cep: modalEl.querySelector('#emitNfeCliCep').value.trim(),
-              ibge: clienteIbge || ''
-            }
-          },
+          cliente: (() => {
+            const endCliForm = separarEnderecoFiscal(
+              modalEl.querySelector('#emitNfeCliLgr').value.trim(),
+              modalEl.querySelector('#emitNfeCliNum').value.trim(),
+              modalEl.querySelector('#emitNfeCliCompl')?.value.trim() || ''
+            );
+            const ieFormVal = modalEl.querySelector('#emitNfeCliIe').value.trim() || 'ISENTO';
+            const indIeFormVal = modalEl.querySelector('#emitNfeCliIndIe')?.value ||
+              (cnpjValFinal.length === 14 && ieFormVal.replace(/\D/g, '').length > 0 && ieFormVal.toUpperCase() !== 'ISENTO' ? '1' : '9');
+            return {
+              nome: cliNome,
+              documento: cliDoc,
+              ie: ieFormVal,
+              indIEDest: indIeFormVal,
+              ibge: clienteIbge || '',
+              telefone: modalEl.querySelector('#emitNfeCliTel').value.trim(),
+              email: modalEl.querySelector('#emitNfeCliEmail').value.trim(),
+              endereco: {
+                logradouro: endCliForm.logradouro,
+                numero: endCliForm.numero,
+                complemento: endCliForm.complemento,
+                bairro: modalEl.querySelector('#emitNfeCliBairro').value.trim(),
+                cidade: modalEl.querySelector('#emitNfeCliCidade').value.trim(),
+                uf: (modalEl.querySelector('#emitNfeCliUf').value.trim() || 'SP').toUpperCase(),
+                cep: modalEl.querySelector('#emitNfeCliCep').value.trim(),
+                ibge: clienteIbge || ''
+              }
+            };
+          })(),
           itens: JSON.parse(JSON.stringify(itensAtuais)),
           meioPagamento: meioPagSelecionado,
           formaPagamentoCodigo: meioPagSelecionado,
@@ -30885,6 +31173,25 @@
             }
             if (resTS.danfeUrl) novaNfe.danfeUrl = resTS.danfeUrl;
             if (resTS.xmlUrl) novaNfe.xmlUrl = resTS.xmlUrl;
+            if (resTS.emitenteIe) novaNfe.emitenteIe = resTS.emitenteIe;
+            if (resTS.xmlOficial) {
+              novaNfe.xmlOficial = resTS.xmlOficial;
+              novaNfe.xmlGerado = resTS.xmlOficial;
+            }
+            if (resTS.dados) novaNfe.dadosSefaz = resTS.dados;
+            if (resTS.issuedOn) {
+              const emiSefaz = formatarDataHoraBrasiliaSefaz(resTS.issuedOn);
+              novaNfe.dataEmissaoIso = resTS.issuedOn;
+              novaNfe.dataEmissao = emiSefaz.completo;
+              novaNfe.dataEmissaoHora = emiSefaz.hora;
+              novaNfe.dataSaida = emiSefaz.data;
+              novaNfe.dataSaidaHora = emiSefaz.hora;
+            }
+            if (resTS.authorizedOn) {
+              const autSefaz = formatarDataHoraBrasiliaSefaz(resTS.authorizedOn);
+              novaNfe.dataAutorizacaoIso = resTS.authorizedOn;
+              novaNfe.dataAutorizacao = autSefaz.completo;
+            }
           }
         }
 
@@ -30983,16 +31290,6 @@
     const nfe = notas.find(n => n.id === nfeId || String(n.numero) === String(nfeId));
     if (!nfe) return mostrarToast('Nota Fiscal não encontrada.', 'red');
 
-    // Se for Base Mecanica Pesada ou Agile Truck, garante a IE correta de SC
-    if (nfe.cliente) {
-      const docReenvio = (nfe.cliente.documento || '').replace(/\D/g, '');
-      if (docReenvio === '62007964000119') {
-        nfe.cliente.ie = '264546407';
-      } else if (docReenvio === '37482413000160') {
-        nfe.cliente.ie = '260549100';
-      }
-    }
-
     const emp = (typeof obterEmpresaAtiva === 'function') ? obterEmpresaAtiva() : (db.empresa || {});
     const cfg = obterConfigFiscal();
 
@@ -31014,6 +31311,25 @@
           }
           if (res.danfeUrl) nfe.danfeUrl = res.danfeUrl;
           if (res.xmlUrl) nfe.xmlUrl = res.xmlUrl;
+          if (res.emitenteIe) nfe.emitenteIe = res.emitenteIe;
+          if (res.xmlOficial) {
+            nfe.xmlOficial = res.xmlOficial;
+            nfe.xmlGerado = res.xmlOficial;
+          }
+          if (res.dados) nfe.dadosSefaz = res.dados;
+          if (res.issuedOn) {
+            const emiSefaz = formatarDataHoraBrasiliaSefaz(res.issuedOn);
+            nfe.dataEmissaoIso = res.issuedOn;
+            nfe.dataEmissao = emiSefaz.completo;
+            nfe.dataEmissaoHora = emiSefaz.hora;
+            nfe.dataSaida = emiSefaz.data;
+            nfe.dataSaidaHora = emiSefaz.hora;
+          }
+          if (res.authorizedOn) {
+            const autSefaz = formatarDataHoraBrasiliaSefaz(res.authorizedOn);
+            nfe.dataAutorizacaoIso = res.authorizedOn;
+            nfe.dataAutorizacao = autSefaz.completo;
+          }
           nfe.statusSefaz = 'autorizada';
           nfe.ultimaModificacaoMs = Date.now();
           if (nfe.pedidoNumero) {

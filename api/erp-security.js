@@ -852,7 +852,7 @@ module.exports = async function handler(req, res) {
           if (valCli === undefined) return;
           const valNuv = base[k];
           if (valCli && typeof valCli === 'object' && !Array.isArray(valCli) &&
-              valNuv && typeof valNuv === 'object' && !Array.isArray(valNuv)) {
+            valNuv && typeof valNuv === 'object' && !Array.isArray(valNuv)) {
             base[k] = deepMergePreservandoNuvem(valNuv, valCli);
           } else {
             base[k] = valCli;
@@ -1434,6 +1434,87 @@ module.exports = async function handler(req, res) {
       }
     }
 
+    function separarEnderecoFiscalServer(logradouroRaw, numeroRaw, complementoRaw) {
+      let street = String(logradouroRaw || '').replace(/\s+/g, ' ').trim();
+      let number = String(numeroRaw || '').replace(/\s+/g, ' ').trim();
+      let complement = String(complementoRaw || '').replace(/\s+/g, ' ').trim();
+
+      function normalizarNumero(nStr) {
+        let n = String(nStr || '').trim();
+        n = n.replace(/^(n[º°o\.]*\s*)/i, '').trim();
+        if (/^\d+$/.test(n) && n.length >= 2 && n.length % 2 === 0) {
+          const half = n.slice(0, n.length / 2);
+          if (half === n.slice(n.length / 2)) n = half;
+        }
+        return n;
+      }
+
+      number = normalizarNumero(number);
+      street = street.replace(/(?:,\s*){2,}/g, ', ').replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+
+      const trailNumMatch = street.match(/,\s*(?:n[º°o\.]*\s*)?(\d{1,12}|s\/?n)\s*$/i);
+      if (trailNumMatch) {
+        const trailNum = normalizarNumero(trailNumMatch[1]);
+        if (!number || /^s\/?n$/i.test(number)) {
+          number = trailNum;
+        }
+        street = street.slice(0, trailNumMatch.index).replace(/[,\s-]+$/g, '').trim();
+      }
+
+      const parenMatches = [];
+      street = street.replace(/\(([^()]+)\)/g, (_, inner) => {
+        const clean = String(inner || '').trim();
+        if (clean) parenMatches.push(clean);
+        return '';
+      }).replace(/(?:,\s*){2,}/g, ', ').replace(/[,\s-]+$/g, '').trim();
+
+      const numPattern = /^(.*?)(?:,|\s+-)\s*(?:n[º°o\.]*\s*)?(\d{1,12}|s\/?n)(?:\s*(?:,|-|\/)\s*(.+))?$/i;
+      const mExplicit = street.match(numPattern);
+      if (mExplicit && mExplicit[1].trim().length >= 3) {
+        const parsedStreet = mExplicit[1].replace(/[,\s-]+$/g, '').trim();
+        const parsedNum = normalizarNumero(mExplicit[2]);
+        const parsedTail = String(mExplicit[3] || '').replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+        street = parsedStreet;
+        if (!number || /^s\/?n$/i.test(number) || number === parsedNum) {
+          number = parsedNum;
+        }
+        if (parsedTail) parenMatches.push(parsedTail);
+      } else {
+        const mNoComma = street.match(/^(.*?)\s+n[º°o\.]+\s*(\d{1,12}|s\/?n)(?:\s*[,-]?\s*(.+))?$/i);
+        if (mNoComma && mNoComma[1].trim().length >= 3) {
+          street = mNoComma[1].replace(/[,\s-]+$/g, '').trim();
+          const parsedNum = normalizarNumero(mNoComma[2]);
+          const parsedTail = String(mNoComma[3] || '').replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+          if (!number || /^s\/?n$/i.test(number) || number === parsedNum) {
+            number = parsedNum;
+          }
+          if (parsedTail) parenMatches.push(parsedTail);
+        } else if (number && !/^s\/?n$/i.test(number)) {
+          const escapedNum = number.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const dupRe = new RegExp(`(?:,|\\s+-|\\s+n[º°o\\.]*)\\s*${escapedNum}\\s*$`, 'i');
+          street = street.replace(dupRe, '').replace(/[,\s-]+$/g, '').trim();
+        }
+      }
+
+      const compPartes = [];
+      if (complement) compPartes.push(complement);
+      parenMatches.forEach(p => {
+        const limpo = p.replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+        if (limpo && !compPartes.some(c => c.toLowerCase() === limpo.toLowerCase())) {
+          compPartes.push(limpo);
+        }
+      });
+      complement = compPartes.join(' - ').slice(0, 60);
+
+      if (!number || /^s\/?n$/i.test(number)) number = 'S/N';
+
+      return {
+        logradouro: street.slice(0, 60),
+        numero: number.slice(0, 60),
+        complemento: complement
+      };
+    }
+
     // ========================================================================
     // 5.3 TRANSMISSÃO OFICIAL DE NF-E MODELO 55 PARA NFE.IO & SEFAZ PRODUÇÃO
     // ========================================================================
@@ -1451,9 +1532,42 @@ module.exports = async function handler(req, res) {
         return res.status(400).json({ sucesso: false, erro: 'Payload da NF-e incompleto.' });
       }
 
+      // Sanitização defensiva de logradouro, número e complemento (NFe.io additionalInformation)
+      if (payload.buyer.address) {
+        const addrLimpo = separarEnderecoFiscalServer(
+          payload.buyer.address.street,
+          payload.buyer.address.number,
+          payload.buyer.address.additionalInformation
+        );
+        payload.buyer.address.street = addrLimpo.logradouro || 'Rua Principal';
+        payload.buyer.address.number = addrLimpo.numero || 'S/N';
+        if (addrLimpo.complemento) {
+          payload.buyer.address.additionalInformation = addrLimpo.complemento;
+        } else {
+          delete payload.buyer.address.additionalInformation;
+        }
+      }
+      if (payload.deliveryAddress) {
+        const entLimpo = separarEnderecoFiscalServer(
+          payload.deliveryAddress.street,
+          payload.deliveryAddress.number,
+          payload.deliveryAddress.additionalInformation
+        );
+        payload.deliveryAddress.street = entLimpo.logradouro || 'Rua Principal';
+        payload.deliveryAddress.number = entLimpo.numero || 'S/N';
+        if (entLimpo.complemento) {
+          payload.deliveryAddress.additionalInformation = entLimpo.complemento;
+        } else {
+          delete payload.deliveryAddress.additionalInformation;
+        }
+      }
+
       const fetchFn = global.fetch || require('node-fetch');
 
-      // Enriquecimento e validação automática de Inscrição Estadual (IE) e Código IBGE via CNPJ.ws para evitar Rejeição 232 / 234 (IE não vinculada ao CNPJ) na SEFAZ
+      // Enriquecimento e validação automática de Inscrição Estadual (IE), indIEDest e Código IBGE via CNPJ.ws
+      const explicitNonTaxPayer = payload.buyer.stateTaxNumberIndicator === 'NonTaxPayer' || String(payload.buyer.stateTaxNumberIndicator) === '9';
+      const explicitExempt = payload.buyer.stateTaxNumberIndicator === 'Exempt' || String(payload.buyer.stateTaxNumberIndicator) === '2';
+
       try {
         const cnpjLimpo = String(payload.buyer.federalTaxNumber || '').replace(/\D/g, '').padStart(14, '0');
         const ieInformada = String(payload.buyer.stateTaxNumber || '').replace(/\D/g, '');
@@ -1461,26 +1575,38 @@ module.exports = async function handler(req, res) {
         if (ctx.issuerIe && ieInformada === ctx.issuerIe && cnpjLimpo !== ctx.issuerCnpj) {
           delete payload.buyer.stateTaxNumber;
         }
+        if (explicitNonTaxPayer || payload.buyer.type === 'NaturalPerson') {
+          payload.buyer.stateTaxNumberIndicator = 'NonTaxPayer';
+          delete payload.buyer.stateTaxNumber;
+        } else if (explicitExempt) {
+          payload.buyer.stateTaxNumberIndicator = 'Exempt';
+          delete payload.buyer.stateTaxNumber;
+        }
+
         if (payload.buyer.type === 'LegalEntity' && cnpjLimpo.length === 14) {
           const cnpjRes = await fetchFn(`https://publica.cnpj.ws/cnpj/${cnpjLimpo}`);
           if (cnpjRes.ok) {
             const cnpjData = await cnpjRes.json();
             const est = cnpjData.estabelecimento || {};
             const ufDest = (payload.buyer.address?.state || est.estado?.sigla || ctx.issuerUf || 'SC').toUpperCase();
-            const iesLista = Array.isArray(est.inscricoes_estaduais) ? est.inscricoes_estaduais : [];
-            const ieAtivaUf = iesLista.find(i => i.ativo && i.estado?.sigla?.toUpperCase() === ufDest)
-                           || iesLista.find(i => i.ativo)
-                           || null;
-            if (ieAtivaUf && ieAtivaUf.inscricao_estadual) {
-              const ieOficialCnpj = String(ieAtivaUf.inscricao_estadual).replace(/\D/g, '');
-              const ieAtualBuyer = String(payload.buyer.stateTaxNumber || '').replace(/\D/g, '');
-              const ieAtualEhValidaDoCnpj = ieAtualBuyer && iesLista.some(i => i.ativo && String(i.inscricao_estadual || '').replace(/\D/g, '') === ieAtualBuyer);
-              if (!ieAtualEhValidaDoCnpj) {
-                payload.buyer.stateTaxNumber = ieOficialCnpj;
+            if (!explicitNonTaxPayer && !explicitExempt) {
+              const iesLista = Array.isArray(est.inscricoes_estaduais) ? est.inscricoes_estaduais : [];
+              const ieAtivaUf = iesLista.find(i => i.ativo && i.estado?.sigla?.toUpperCase() === ufDest)
+                || iesLista.find(i => i.ativo)
+                || null;
+              if (ieAtivaUf && ieAtivaUf.inscricao_estadual) {
+                const ieOficialCnpj = String(ieAtivaUf.inscricao_estadual).replace(/\D/g, '');
+                const ieAtualBuyer = String(payload.buyer.stateTaxNumber || '').replace(/\D/g, '');
+                const ieAtualEhValidaDoCnpj = ieAtualBuyer && iesLista.some(i => i.ativo && String(i.inscricao_estadual || '').replace(/\D/g, '') === ieAtualBuyer);
+                if (!ieAtualEhValidaDoCnpj) {
+                  payload.buyer.stateTaxNumber = ieOficialCnpj;
+                }
+                payload.buyer.stateTaxNumberIndicator = 'TaxPayer';
+              } else if (iesLista.length === 0 || !iesLista.some(i => i.ativo)) {
+                // Se o CNPJ destinatário não possui nenhuma IE ativa na SEFAZ, remove IE inválida para evitar Rejeição 234
+                delete payload.buyer.stateTaxNumber;
+                payload.buyer.stateTaxNumberIndicator = 'NonTaxPayer';
               }
-            } else if (iesLista.length === 0 || !iesLista.some(i => i.ativo)) {
-              // Se o CNPJ destinatário não possui nenhuma IE ativa na SEFAZ, remove IE inválida para evitar Rejeição 234
-              delete payload.buyer.stateTaxNumber;
             }
             if (est.cidade?.ibge_id && payload.buyer.address?.city) {
               payload.buyer.address.city.code = String(est.cidade.ibge_id);
@@ -1488,7 +1614,25 @@ module.exports = async function handler(req, res) {
             }
           }
         }
-      } catch (eEnrich) {}
+      } catch (eEnrich) { }
+
+      // Garante consistência final de stateTaxNumberIndicator antes de enviar para NFe.io
+      if (explicitNonTaxPayer || payload.buyer.type === 'NaturalPerson') {
+        payload.buyer.stateTaxNumberIndicator = 'NonTaxPayer';
+        delete payload.buyer.stateTaxNumber;
+      } else if (explicitExempt) {
+        payload.buyer.stateTaxNumberIndicator = 'Exempt';
+        delete payload.buyer.stateTaxNumber;
+      } else {
+        const ieFinalDigits = String(payload.buyer.stateTaxNumber || '').replace(/\D/g, '');
+        if (payload.buyer.type === 'LegalEntity' && ieFinalDigits.length > 0 && String(payload.buyer.stateTaxNumber || '').toUpperCase() !== 'ISENTO') {
+          payload.buyer.stateTaxNumber = ieFinalDigits;
+          payload.buyer.stateTaxNumberIndicator = 'TaxPayer';
+        } else {
+          delete payload.buyer.stateTaxNumber;
+          payload.buyer.stateTaxNumberIndicator = 'NonTaxPayer';
+        }
+      }
 
       // Normaliza enums PaymentMethod, PaymentType e FreightModality oficiais da NFE.io (evita erro HTTP 400 de desserialização C#)
       if (Array.isArray(payload.payment)) {
@@ -1604,7 +1748,7 @@ module.exports = async function handler(req, res) {
 
         if (!postRes.ok || !postData.id) {
           const errMsg = (postData.errors && Object.values(postData.errors).flat().join('; ')) ||
-                         postData.message || postData.title || 'Falha ao registrar NF-e na SEFAZ';
+            postData.message || postData.title || 'Falha ao registrar NF-e na SEFAZ';
           return res.status(200).json({ sucesso: false, erro: errMsg, dados: postData });
         }
 
@@ -1627,7 +1771,7 @@ module.exports = async function handler(req, res) {
               const hasFail = (invDetails.lastEvents?.events || []).some(e => e.type === 'AuthorizationWithFailed');
               if (hasFail) break;
             }
-          } catch (eCons) {}
+          } catch (eCons) { }
         }
 
         const details = invDetails || postData;
@@ -1675,9 +1819,10 @@ module.exports = async function handler(req, res) {
           });
         }
 
-        // Resolve as URLs assinadas oficiais (PDF e XML)
+        // Resolve as URLs assinadas oficiais (PDF e XML) e extrai datas/IE exatas da SEFAZ
         let pdfSignedUrl = `https://api.nfse.io/v2/companies/${companyId}/productinvoices/${invId}/pdf?environment=${ambiente}`;
         let xmlSignedUrl = `https://api.nfse.io/v2/companies/${companyId}/productinvoices/${invId}/xml?environment=${ambiente}`;
+        let xmlOficial = '';
         try {
           const pdfRes = await fetchFn(pdfSignedUrl, { headers: { 'Authorization': 'ApiKey ' + apiKey } });
           if (pdfRes.ok) {
@@ -1687,9 +1832,38 @@ module.exports = async function handler(req, res) {
           const xmlRes = await fetchFn(xmlSignedUrl, { headers: { 'Authorization': 'ApiKey ' + apiKey } });
           if (xmlRes.ok) {
             const xmlJson = await xmlRes.json().catch(() => ({}));
-            if (xmlJson.uri) xmlSignedUrl = xmlJson.uri;
+            if (xmlJson.uri) {
+              xmlSignedUrl = xmlJson.uri;
+              try {
+                const xmlContentRes = await fetchFn(xmlJson.uri);
+                if (xmlContentRes.ok) {
+                  xmlOficial = await xmlContentRes.text();
+                }
+              } catch (eXmlTxt) { }
+            }
           }
-        } catch (eLinks) {}
+        } catch (eLinks) { }
+
+        let dhEmiXml = '';
+        let dhRecbtoXml = '';
+        let nProtXml = '';
+        let emitIeXml = '';
+        if (xmlOficial) {
+          const mDhEmi = xmlOficial.match(/<dhEmi>([^<]+)<\/dhEmi>/i);
+          const mDhRecbto = xmlOficial.match(/<dhRecbto>([^<]+)<\/dhRecbto>/i);
+          const mNProt = xmlOficial.match(/<nProt>([^<]+)<\/nProt>/i);
+          const mEmitBlock = xmlOficial.match(/<emit>([\s\S]*?)<\/emit>/i);
+          const mEmitIe = mEmitBlock ? mEmitBlock[1].match(/<IE>([^<]+)<\/IE>/i) : null;
+          if (mDhEmi) dhEmiXml = mDhEmi[1].trim();
+          if (mDhRecbto) dhRecbtoXml = mDhRecbto[1].trim();
+          if (mNProt) nProtXml = mNProt[1].trim();
+          if (mEmitIe) emitIeXml = String(mEmitIe[1]).replace(/\D/g, '');
+        }
+
+        const issuedOn = dhEmiXml || details.issuedOn || details.createdOn || null;
+        const authorizedOn = dhRecbtoXml || details.authorization?.authorizedOn || authEvent?.data?.authorizedOn || authEvent?.createdOn || issuedOn || null;
+        const protocoloFinal = nProtXml || protocolo || ('AUT-' + Date.now());
+        const emitenteIe = emitIeXml || String(details.issuer?.stateTaxNumber || ctx.issuerIe || '').replace(/\D/g, '');
 
         return res.status(200).json({
           sucesso: true,
@@ -1697,9 +1871,13 @@ module.exports = async function handler(req, res) {
           numero: numeroAutorizado,
           serie: details.serie || 1,
           chaveAcesso: chaveAcesso,
-          protocolo: protocolo || ('AUT-' + Date.now()),
+          protocolo: protocoloFinal,
+          issuedOn,
+          authorizedOn,
+          emitenteIe,
           danfeUrl: pdfSignedUrl,
           xmlUrl: xmlSignedUrl,
+          xmlOficial,
           dados: details
         });
       } catch (err) {
@@ -1737,7 +1915,7 @@ module.exports = async function handler(req, res) {
         try {
           const getRes = await fetchFn(delUrl, { headers: { 'Authorization': 'ApiKey ' + apiKey } });
           if (getRes.ok) invDetails = await getRes.json();
-        } catch (e) {}
+        } catch (e) { }
 
         if (delRes.ok || delRes.status === 204 || delRes.status === 202 || invDetails?.status === 'Cancelled') {
           return res.status(200).json({

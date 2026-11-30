@@ -166,7 +166,7 @@ window.ERP_INITIAL_DATA = {
     razaoSocial: "Texfy Confecções e Uniformes Industriais Ltda",
     nomeFantasia: "Texfy Indústria Têxtil",
     cnpj: "34.582.910/0001-44",
-    ie: "109.824.712.110",
+    inscricaoEstadual: "ISENTO",
     telefone: "11987654321",
     email: "contato@texfy.com.br",
     endereco: "Rua das Indústrias Têxteis, 450 - Distrito Industrial",

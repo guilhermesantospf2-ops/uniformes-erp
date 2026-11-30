@@ -79,6 +79,88 @@
       return null;
     },
 
+    // Separa logradouro, número e complemento sem duplicar número
+    separarEnderecoFiscal(logradouroRaw, numeroRaw, complementoRaw) {
+      let street = String(logradouroRaw || '').replace(/\s+/g, ' ').trim();
+      let number = String(numeroRaw || '').replace(/\s+/g, ' ').trim();
+      let complement = String(complementoRaw || '').replace(/\s+/g, ' ').trim();
+
+      function normalizarNumero(nStr) {
+        let n = String(nStr || '').trim();
+        n = n.replace(/^(n[º°o\.]*\s*)/i, '').trim();
+        if (/^\d+$/.test(n) && n.length >= 2 && n.length % 2 === 0) {
+          const half = n.slice(0, n.length / 2);
+          if (half === n.slice(n.length / 2)) n = half;
+        }
+        return n;
+      }
+
+      number = normalizarNumero(number);
+      street = street.replace(/(?:,\s*){2,}/g, ', ').replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+
+      const trailNumMatch = street.match(/,\s*(?:n[º°o\.]*\s*)?(\d{1,12}|s\/?n)\s*$/i);
+      if (trailNumMatch) {
+        const trailNum = normalizarNumero(trailNumMatch[1]);
+        if (!number || /^s\/?n$/i.test(number)) {
+          number = trailNum;
+        }
+        street = street.slice(0, trailNumMatch.index).replace(/[,\s-]+$/g, '').trim();
+      }
+
+      const parenMatches = [];
+      street = street.replace(/\(([^()]+)\)/g, (_, inner) => {
+        const clean = String(inner || '').trim();
+        if (clean) parenMatches.push(clean);
+        return '';
+      }).replace(/(?:,\s*){2,}/g, ', ').replace(/[,\s-]+$/g, '').trim();
+
+      const numPattern = /^(.*?)(?:,|\s+-)\s*(?:n[º°o\.]*\s*)?(\d{1,12}|s\/?n)(?:\s*(?:,|-|\/)\s*(.+))?$/i;
+      const mExplicit = street.match(numPattern);
+      if (mExplicit && mExplicit[1].trim().length >= 3) {
+        const parsedStreet = mExplicit[1].replace(/[,\s-]+$/g, '').trim();
+        const parsedNum = normalizarNumero(mExplicit[2]);
+        const parsedTail = String(mExplicit[3] || '').replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+        street = parsedStreet;
+        if (!number || /^s\/?n$/i.test(number) || number === parsedNum) {
+          number = parsedNum;
+        }
+        if (parsedTail) parenMatches.push(parsedTail);
+      } else {
+        const mNoComma = street.match(/^(.*?)\s+n[º°o\.]+\s*(\d{1,12}|s\/?n)(?:\s*[,-]?\s*(.+))?$/i);
+        if (mNoComma && mNoComma[1].trim().length >= 3) {
+          street = mNoComma[1].replace(/[,\s-]+$/g, '').trim();
+          const parsedNum = normalizarNumero(mNoComma[2]);
+          const parsedTail = String(mNoComma[3] || '').replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+          if (!number || /^s\/?n$/i.test(number) || number === parsedNum) {
+            number = parsedNum;
+          }
+          if (parsedTail) parenMatches.push(parsedTail);
+        } else if (number && !/^s\/?n$/i.test(number)) {
+          const escapedNum = number.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const dupRe = new RegExp(`(?:,|\\s+-|\\s+n[º°o\\.]*)\\s*${escapedNum}\\s*$`, 'i');
+          street = street.replace(dupRe, '').replace(/[,\s-]+$/g, '').trim();
+        }
+      }
+
+      const compPartes = [];
+      if (complement) compPartes.push(complement);
+      parenMatches.forEach(p => {
+        const limpo = p.replace(/^[,\s-]+|[,\s-]+$/g, '').trim();
+        if (limpo && !compPartes.some(c => c.toLowerCase() === limpo.toLowerCase())) {
+          compPartes.push(limpo);
+        }
+      });
+      complement = compPartes.join(' - ').slice(0, 60);
+
+      if (!number || /^s\/?n$/i.test(number)) number = 'S/N';
+
+      return {
+        logradouro: street.slice(0, 60),
+        numero: number.slice(0, 60),
+        complemento: complement
+      };
+    },
+
     // Normaliza cidade para busca de código IBGE
     obterCodigoIbge(cidadeNome, uf) {
       if (!cidadeNome) return '4208203'; // Itajaí-SC padrão Prime Uniformes
@@ -388,6 +470,37 @@
       // Dados Adicionais / Informações Complementares oficiais (Simples Nacional + IBPT + Pedido)
       const infCplPadrao = `Inf. Contribuinte: I-DOCUMENTO EMITIDO POR ME OU EPP OPTANTE PELO SIMPLES NACIONAL. II-NAO GERA DIREITO A CREDITO FISCAL DE ICMS, DE ISS E DE IPI - LC 123/2006. Valor Aproximado dos Tributos: Fed: R$ ${valorTotalTribAprox.toFixed(2).replace('.', ',')}, Est: R$ 0,00, Mun: R$ 0,00 / Fonte: IBPT empresometro.com.br. Ordem de Producao / Pedido de Venda: #${pedRef}. NF-e emitida e autorizada pelo emissor Texfy ERP Textil. Ref. Pedido #${pedRef}`;
 
+      const endEnt = nfe.localEntrega?.diferente
+        ? this.separarEnderecoFiscal(nfe.localEntrega.logradouro || end.logradouro, nfe.localEntrega.numero, nfe.localEntrega.complemento)
+        : null;
+      const endDest = this.separarEnderecoFiscal(
+        end.logradouro || cli.endereco || cli.logradouro,
+        end.numero || cli.numero,
+        end.complemento || cli.complemento
+      );
+
+      const indIeExplicito = String(cli.indIEDest ?? cli.indicadorIe ?? '').trim();
+      const ieRaw = String(cli.ie || cli.inscricaoEstadual || '').trim();
+      const ieLimpa = ieRaw.replace(/\D/g, '');
+      const ieEmitente = String(emp.inscricaoEstadual || emp.ie || '').replace(/\D/g, '');
+      const cnpjEmitente = String(emp.cnpj || '').replace(/\D/g, '');
+      const ieEhValida = Boolean(
+        ieLimpa.length > 0 &&
+        ieRaw.toUpperCase() !== 'ISENTO' &&
+        !(ieEmitente && ieLimpa === ieEmitente && cnpjDest !== cnpjEmitente)
+      );
+
+      let buyerTaxIndicator = 'NonTaxPayer';
+      let buyerTaxNumber = null;
+      if (indIeExplicito === '9' || isCpf) {
+        buyerTaxIndicator = 'NonTaxPayer';
+      } else if (indIeExplicito === '2') {
+        buyerTaxIndicator = 'Exempt';
+      } else if (!isCpf && ieEhValida) {
+        buyerTaxIndicator = 'TaxPayer';
+        buyerTaxNumber = ieLimpa;
+      }
+
       return {
         environment: ambiente,
         operationType: 'Outgoing',
@@ -400,10 +513,11 @@
           fisco: 'DOCUMENTO EMITIDO POR ME OU EPP OPTANTE PELO SIMPLES NACIONAL'
         },
         transport: transportPayload,
-        ...(nfe.localEntrega?.diferente ? {
+        ...(endEnt ? {
           deliveryAddress: {
-            street: nfe.localEntrega.logradouro || end.logradouro || 'Rua Principal',
-            number: nfe.localEntrega.numero || 'S/N',
+            street: endEnt.logradouro || 'Rua Principal',
+            number: endEnt.numero || 'S/N',
+            ...(endEnt.complemento ? { additionalInformation: endEnt.complemento } : {}),
             district: nfe.localEntrega.bairro || 'Centro',
             city: {
               code: String(this.obterCodigoIbge(nfe.localEntrega.cidade, nfe.localEntrega.uf) || end.ibge || 4208203),
@@ -419,25 +533,12 @@
           type: isCpf ? 'NaturalPerson' : 'LegalEntity',
           name: cli.nome || cli.razaoSocial || 'Consumidor Final',
           federalTaxNumber: cnpjDest ? Number(cnpjDest) : 0,
-          ...((() => {
-            const ieLimpa = String(cli.ie || '').replace(/\D/g, '');
-            const ieEmitente = String(emp.inscricaoEstadual || emp.ie || '263420248').replace(/\D/g, '');
-            // Nunca envia a IE do próprio emitente como se fosse do destinatário
-            if (ieLimpa && ieLimpa === ieEmitente && cnpjDest !== String(emp.cnpj || '').replace(/\D/g, '')) {
-              if (cnpjDest === '37482413000160') return { stateTaxNumber: '260549100' };
-              if (cnpjDest === '62007964000119') return { stateTaxNumber: '264546407' };
-              return {};
-            }
-            if (cli.ie && cli.ie.toUpperCase() !== 'ISENTO' && ieLimpa.length > 0) {
-              return { stateTaxNumber: ieLimpa };
-            }
-            if (cnpjDest === '37482413000160') return { stateTaxNumber: '260549100' };
-            if (cnpjDest === '62007964000119') return { stateTaxNumber: '264546407' };
-            return {};
-          })()),
+          stateTaxNumberIndicator: buyerTaxIndicator,
+          ...(buyerTaxNumber ? { stateTaxNumber: buyerTaxNumber } : {}),
           address: {
-            street: end.logradouro || 'Rua Principal',
-            number: end.numero || 'S/N',
+            street: endDest.logradouro || 'Rua Principal',
+            number: endDest.numero || 'S/N',
+            ...(endDest.complemento ? { additionalInformation: endDest.complemento } : {}),
             district: end.bairro || 'Centro',
             city: {
               code: String(end.ibge || cli.ibge || this.obterCodigoIbge(end.cidade, end.uf) || 4208203),
@@ -522,6 +623,10 @@
             status: 'AUTORIZADO',
             danfeUrl: resData.danfeUrl,
             xmlUrl: resData.xmlUrl,
+            issuedOn: resData.issuedOn || null,
+            authorizedOn: resData.authorizedOn || null,
+            emitenteIe: resData.emitenteIe || '',
+            xmlOficial: resData.xmlOficial || '',
             mensagem: `✓ NF-e autorizada pela SEFAZ com Certificado Digital de ${emp.nomeFantasia || emp.razaoSocial || 'sua empresa'}!`,
             dados: resData.dados
           };
