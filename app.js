@@ -35853,6 +35853,42 @@
       return tAtivos.length > 0 ? tAtivos : ['UN'];
     }
 
+    const setoresFabricaDisponiveis = [
+      { id: 'corte', nome: '1. Mesa de Corte' },
+      { id: 'estamparia', nome: '2. Estamparia / DTF' },
+      { id: 'bordado', nome: '3. Bordado Computadorizado' },
+      { id: 'costura', nome: '4. Costura & Fechamento' },
+      { id: 'acabamento', nome: '5. Revisão & Acabamento' }
+    ];
+
+    function obterGradeModeloOriginal(modIdx = 0) {
+      const item = itensLista[modIdx] || itensLista[0] || {
+        produtoNome: os.produto || 'Uniforme',
+        grade: os.grade || {},
+        corPrincipal: os.corTecido || 'A Definir',
+        mockupUrl: os.mockupUrl || ''
+      };
+      const tAtivos = extrairTamanhosDoModelo(item);
+      const gradeOrig = {};
+      let soma = 0;
+      tAtivos.forEach(t => {
+        const q = parseInt(item.grade?.[t] ?? os.grade?.[t], 10) || 0;
+        gradeOrig[t] = q;
+        soma += q;
+      });
+      if (tAtivos.length === 1 && tAtivos[0] === 'UN' && soma <= 0) {
+        const totFb = parseInt(item.grade?.total || os.grade?.total || totalOriginalOS, 10) || 1;
+        gradeOrig['UN'] = totFb;
+        soma = totFb;
+      }
+      gradeOrig.total = soma;
+      return { item, tamanhos: tAtivos, grade: gradeOrig, total: soma };
+    }
+
+    function clonarGradeModeloOriginal(modIdx = 0) {
+      return JSON.parse(JSON.stringify(obterGradeModeloOriginal(modIdx).grade));
+    }
+
     const prestadoresDisponiveis = (typeof obterListaPrestadoresDisponiveis === 'function')
       ? obterListaPrestadoresDisponiveis()
       : (db.costureiras || [{ id: 'PREST-001', nome: os.costureiraDesignada || 'Responsável Padrão', valorCosturaPeca: 7.50 }]);
@@ -35861,39 +35897,84 @@
       ? prestadoresDisponiveis.filter(p => (p.setor || '').toLowerCase().includes('costura'))
       : prestadoresDisponiveis;
 
-    // Inicialização flexível dos lotes de trabalho
+    function sugerirPrestadorParaSetor(setorNome) {
+      const setorLow = String(setorNome || '').toLowerCase();
+      if (setorLow.includes('costura')) {
+        return prestadoresDisponiveis.find(p => p.nome === os.costureiraDesignada) ||
+               prestadoresDisponiveis.find(p => (p.setor || '').toLowerCase().includes('costura')) ||
+               null;
+      }
+      const palavraChave = setorLow.includes('corte') ? 'corte'
+        : setorLow.includes('estamp') ? 'estamp'
+        : setorLow.includes('bordad') ? 'bordad'
+        : (setorLow.includes('revis') || setorLow.includes('acab')) ? 'revis'
+        : setorLow;
+      return prestadoresDisponiveis.find(p => {
+        const s = (p.setor || '').toLowerCase();
+        return s.includes(palavraChave) || (palavraChave === 'revis' && s.includes('acab'));
+      }) || null;
+    }
+
+    function calcularSaldoDisponivelSetorModelo(setorDestino, modeloIndice = 0, ignorarLoteIdx = -1) {
+      const orig = obterGradeModeloOriginal(modeloIndice);
+      const saldo = {};
+      let totSaldo = 0;
+      orig.tamanhos.forEach(t => {
+        const qPedido = orig.grade[t] || 0;
+        let alocadoMesmoSetor = 0;
+        lotesTrabalho.forEach((l, idx) => {
+          if (idx === ignorarLoteIdx || !l) return;
+          if (l.setorDestino === setorDestino && (l.modeloIndice || 0) === (modeloIndice || 0)) {
+            alocadoMesmoSetor += parseInt(l.grade?.[t], 10) || 0;
+          }
+        });
+        const disp = Math.max(0, qPedido - alocadoMesmoSetor);
+        saldo[t] = disp;
+        totSaldo += disp;
+      });
+      saldo.total = totSaldo;
+      return saldo;
+    }
+
+    function sugerirProximoSetorParaModelo(modeloIndice = 0) {
+      const usadosNoModelo = new Set(
+        lotesTrabalho
+          .filter(l => l && (l.modeloIndice || 0) === (modeloIndice || 0))
+          .map(l => l.setorDestino)
+      );
+      const proximoLivre = setoresFabricaDisponiveis.find(s => !usadosNoModelo.has(s.nome));
+      if (proximoLivre) return proximoLivre.nome;
+      const ultimoLote = lotesTrabalho[lotesTrabalho.length - 1];
+      return ultimoLote ? ultimoLote.setorDestino : '4. Costura & Fechamento';
+    }
+
+    function valorMdoValido(v, fallback = 7.50) {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : fallback;
+    }
+
+    // Inicialização independente por Setor / Etapa (cada setor puxa 100% da grade do modelo, sem dividir o pedido ao meio)
     let lotesTrabalho = [];
     if (itensLista.length <= 1) {
       const itemOrig = itensLista[0] || { produtoNome: os.produto || 'Uniforme', grade: os.grade || {} };
-      const tAtivos = extrairTamanhosDoModelo(itemOrig);
-      const gradeA = {};
-      const gradeB = {};
-      let totA = 0;
-      let totB = 0;
-      tAtivos.forEach(tam => {
-        const q = parseInt(itemOrig.grade?.[tam] || os.grade?.[tam], 10) || 0;
-        const qA = Math.ceil(q / 2);
-        const qB = q - qA;
-        gradeA[tam] = qA;
-        gradeB[tam] = qB;
-        totA += qA;
-        totB += qB;
-      });
-      gradeA.total = totA;
-      gradeB.total = totB;
+      const gradeCorte = clonarGradeModeloOriginal(0);
+      const gradeCostura = clonarGradeModeloOriginal(0);
+      const respCorte = sugerirPrestadorParaSetor('1. Mesa de Corte');
+      const respCostura = sugerirPrestadorParaSetor('4. Costura & Fechamento');
+      const valMdoPadrao = valorMdoValido(itemOrig.custoCostura ?? os.valorCosturaPeca ?? pedido.custoCostura, 7.50);
 
       lotesTrabalho.push({
         idNum: 1,
         letra: 'A',
         modeloIndice: 0,
-        produtoNome: `${itemOrig.produtoNome || os.produto} (Lote A)`,
-        grade: gradeA,
+        produtoNome: `${itemOrig.produtoNome || os.produto} (Etapa A)`,
+        grade: gradeCorte,
         setorDestino: '1. Mesa de Corte',
-        responsavelId: (prestadoresDisponiveis.find(p => (p.setor || '').toLowerCase().includes('corte')) || {}).id || '',
-        responsavelNome: (prestadoresDisponiveis.find(p => (p.setor || '').toLowerCase().includes('corte')) || {}).nome || '',
+        responsavelId: respCorte ? respCorte.id : '',
+        responsavelNome: respCorte ? respCorte.nome : '',
         costureiraId: '',
         costureiraNome: os.costureiraDesignada || '',
-        valorCosturaPeca: itemOrig.custoCostura || os.valorCosturaPeca || pedido.custoCostura || 7.50,
+        valorCosturaPeca: valMdoPadrao,
         mockupUrl: itemOrig.mockupUrl || os.mockupUrl || ''
       });
 
@@ -35901,44 +35982,40 @@
         idNum: 2,
         letra: 'B',
         modeloIndice: 0,
-        produtoNome: `${itemOrig.produtoNome || os.produto} (Lote B)`,
-        grade: gradeB,
+        produtoNome: `${itemOrig.produtoNome || os.produto} (Etapa B)`,
+        grade: gradeCostura,
         setorDestino: '4. Costura & Fechamento',
-        responsavelId: (prestadoresDisponiveis.find(p => p.nome === os.costureiraDesignada) || prestadoresDisponiveis.find(p => (p.setor || '').toLowerCase().includes('costura')) || {}).id || '',
-        responsavelNome: os.costureiraDesignada || (prestadoresDisponiveis.find(p => (p.setor || '').toLowerCase().includes('costura')) || {}).nome || '',
+        responsavelId: respCostura ? respCostura.id : '',
+        responsavelNome: respCostura ? respCostura.nome : (os.costureiraDesignada || ''),
         costureiraId: '',
         costureiraNome: os.costureiraDesignada || '',
-        valorCosturaPeca: itemOrig.custoCostura || os.valorCosturaPeca || pedido.custoCostura || 7.50,
+        valorCosturaPeca: valMdoPadrao,
         mockupUrl: itemOrig.mockupUrl || os.mockupUrl || ''
       });
     } else {
-      // Se há múltiplos modelos, inicia 1 lote para cada modelo inicialmente
+      // Para múltiplos modelos, inicia 1 etapa para cada modelo com 100% da grade daquele modelo
       lotesTrabalho = itensLista.map((it, idx) => {
-        const gClone = JSON.parse(JSON.stringify(it.grade || {}));
+        const letraIni = gerarLetraLote(idx);
+        const setorIni = '1. Mesa de Corte';
+        const respIni = sugerirPrestadorParaSetor(setorIni);
         return {
           idNum: idx + 1,
-          letra: gerarLetraLote(idx),
+          letra: letraIni,
           modeloIndice: idx,
-          produtoNome: `${it.produtoNome} (Lote ${gerarLetraLote(idx)})`,
-          grade: gClone,
-          setorDestino: idx === 0 ? '1. Mesa de Corte' : '4. Costura & Fechamento',
+          produtoNome: `${it.produtoNome} (Etapa ${letraIni})`,
+          grade: clonarGradeModeloOriginal(idx),
+          setorDestino: setorIni,
+          responsavelId: respIni ? respIni.id : '',
+          responsavelNome: respIni ? respIni.nome : '',
           costureiraId: '',
           costureiraNome: os.costureiraDesignada || '',
-          valorCosturaPeca: it.custoCostura || os.valorCosturaPeca || pedido.custoCostura || 7.50,
+          valorCosturaPeca: valorMdoValido(it.custoCostura ?? os.valorCosturaPeca ?? pedido.custoCostura, 7.50),
           mockupUrl: it.mockupUrl || os.mockupUrl || ''
         };
       });
     }
 
     fecharModalRepartir();
-
-    const setoresFabricaDisponiveis = [
-      { id: 'corte', nome: '1. Mesa de Corte' },
-      { id: 'estamparia', nome: '2. Estamparia / DTF' },
-      { id: 'bordado', nome: '3. Bordado Computadorizado' },
-      { id: 'costura', nome: '4. Costura & Fechamento' },
-      { id: 'acabamento', nome: '5. Revisão & Acabamento' }
-    ];
 
     const htmlModal = `
       <div class="modal-overlay modal-active" id="modalRepartirOS" style="z-index: 99999; display: flex; align-items: center; justify-content: center; background: rgba(15, 23, 42, 0.75); backdrop-filter: blur(4px);">
@@ -35948,10 +36025,10 @@
           <div style="background: #0f172a; color: #ffffff; padding: 16px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #2563eb;">
             <div>
               <h3 style="margin: 0; font-size: 17px; font-weight: 800; display: flex; align-items: center; gap: 8px; letter-spacing: -0.3px;">
-                ✂️ Repartir Pedido em Múltiplas Divisões &bull; OS ${os.id} (Pedido #${os.pedidoNumero})
+                🏭 Emitir OS por Setores / Etapas de Produção &bull; OS ${os.id} (Pedido #${os.pedidoNumero})
               </h3>
               <span style="font-size: 11.5px; color: #94a3b8; margin-top: 3px; display: block;">
-                Cliente: <strong>${os.cliente || pedido.clienteNome || 'Cliente'}</strong> &bull; Total Consolidado: <strong>${totalOriginalOS} peças</strong> em <strong>${itensLista.length} modelo(s) têxtil(is)</strong>
+                Cliente: <strong>${os.cliente || pedido.clienteNome || 'Cliente'}</strong> &bull; Total do Pedido: <strong>${totalOriginalOS} peças</strong> em <strong>${itensLista.length || 1} modelo(s) têxtil(is)</strong> &bull; Limite máximo por setor: 100% de cada modelo
               </span>
             </div>
             <button type="button" class="modal-close-btn" onclick="window.ERP.fecharModalRepartir()" style="color: #ffffff; font-size: 24px; background: transparent; border: none; cursor: pointer; padding: 0 4px;">&times;</button>
@@ -35960,15 +36037,15 @@
           <!-- Corpo com Rolagem -->
           <div style="padding: 18px 22px; overflow-y: auto; flex: 1;">
             
-            <!-- Barra de Status de Distribuição & Botão Adicionar Divisão (ILIMITADO) -->
+            <!-- Barra de Resumo por Setor / Etapa & Botão Adicionar Novo Setor / Etapa -->
             <div style="background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-              <div>
-                <span style="font-size: 12px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px; display: block; margin-bottom: 4px;">
-                  📊 Distribuição das Peças (Total do Pedido: ${totalOriginalOS} un)
+              <div style="flex: 1; min-width: 260px;">
+                <span style="font-size: 12px; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.5px; display: block; margin-bottom: 6px;">
+                  📊 Resumo por Setor / Etapa (Limite por Setor: 100% de cada modelo)
                 </span>
-                <span id="badgeStatusDistribuicao" style="font-size: 11px; font-weight: 800; padding: 3px 8px; border-radius: 4px; background: #dcfce7; color: #166534; border: 1px solid #86efac; display: inline-block;">
-                  Calculando distribuição...
-                </span>
+                <div id="badgeStatusDistribuicao" style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+                  <span style="font-size: 11px; font-weight: 700; color: #475569;">Calculando setores...</span>
+                </div>
               </div>
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                 ${itensLista.length > 1 ? `
@@ -35979,12 +36056,12 @@
                   </select>
                 ` : ''}
                 <button type="button" class="btn btn-primary" id="btnAdicionarLoteRepartir" style="background: #1d4ed8; border-color: #1e40af; font-weight: 800; font-size: 12px; padding: 7px 14px; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 4px rgba(29, 78, 216, 0.2); cursor: pointer;">
-                  ➕ Adicionar Outra Divisão / Setor / Lote
+                  ➕ Adicionar Novo Setor / Etapa
                 </button>
               </div>
             </div>
 
-            <!-- Listagem das Divisões / Lotes a Repartir -->
+            <!-- Listagem das Etapas / Setores da OS -->
             <div style="display: flex; flex-direction: column; gap: 14px;" id="boxCardsModelosRepartir">
               <!-- Renderizado dinamicamente via renderizarCardsLotesRepartir() -->
             </div>
@@ -36009,7 +36086,7 @@
                 Cancelar
               </button>
               <button type="button" class="btn btn-primary" id="btnConfirmarRepartirOS" style="background: #047857; border-color: #059669; font-weight: 800; display: inline-flex; align-items: center; gap: 6px;">
-                ✂️ Confirmar e Gerar Fichas
+                ✓ Confirmar e Gerar Fichas
               </button>
             </div>
           </div>
@@ -36025,43 +36102,77 @@
     }
     if (typeof atualizarTravaScrollFundo === 'function') atualizarTravaScrollFundo();
 
-    function recalcularTotaisLotes() {
-      let totalGeralAtribuido = 0;
+    function recalcularTotaisLotes(eventoOrigem = null) {
+      // 1. Trava de clamp automático por tamanho dentro do mesmo Setor + Modelo ao digitar
+      if (eventoOrigem && eventoOrigem.target && eventoOrigem.target.classList && eventoOrigem.target.classList.contains('inp-grade-lote')) {
+        const inpAlvo = eventoOrigem.target;
+        const lIdxAlvo = parseInt(inpAlvo.getAttribute('data-lote'), 10);
+        const tamAlvo = inpAlvo.getAttribute('data-tam');
+        const loteAlvo = lotesTrabalho[lIdxAlvo];
+        if (loteAlvo && tamAlvo) {
+          const modIdxAlvo = loteAlvo.modeloIndice || 0;
+          const origAlvo = obterGradeModeloOriginal(modIdxAlvo);
+          const qPedidoTam = origAlvo.grade[tamAlvo] || 0;
+          let outrosMesmoSetorModelo = 0;
+          lotesTrabalho.forEach((l, idx) => {
+            if (idx === lIdxAlvo || !l) return;
+            if (l.setorDestino === loteAlvo.setorDestino && (l.modeloIndice || 0) === modIdxAlvo) {
+              outrosMesmoSetorModelo += parseInt(l.grade?.[tamAlvo], 10) || 0;
+            }
+          });
+          const maxPermitido = Math.max(0, qPedidoTam - outrosMesmoSetorModelo);
+          let valDigitado = parseInt(inpAlvo.value, 10);
+          if (isNaN(valDigitado) || valDigitado < 0) {
+            valDigitado = 0;
+            if (inpAlvo.value !== '' && inpAlvo.value !== '0') inpAlvo.value = '0';
+          }
+          if (valDigitado > maxPermitido) {
+            valDigitado = maxPermitido;
+            inpAlvo.value = String(maxPermitido);
+            loteAlvo.grade[tamAlvo] = maxPermitido;
+            mostrarToast(`Limite no setor ${loteAlvo.setorDestino}: máximo ${maxPermitido} un para tamanho ${String(tamAlvo).toUpperCase()}.`, 'red');
+          }
+        }
+      }
+
       let totalValorGeral = 0;
 
+      // 2. Sincroniza estado de cada ficha com o DOM e calcula subtotais de MDO
       lotesTrabalho.forEach((lote, lIdx) => {
-        const itemModelo = itensLista[lote.modeloIndice || 0] || itensLista[0] || { produtoNome: os.produto || 'Uniforme', grade: os.grade || {}, corPrincipal: os.corTecido || 'A Definir', mockupUrl: os.mockupUrl || '' };
-        const tAtivos = extrairTamanhosDoModelo(itemModelo);
+        const selSetor = document.querySelector(`.sel-setor-repartir[data-lote="${lIdx}"]`);
+        if (selSetor && selSetor.value) lote.setorDestino = selSetor.value;
+
+        const modIdx = lote.modeloIndice || 0;
+        const orig = obterGradeModeloOriginal(modIdx);
         let totLote = 0;
 
-        tAtivos.forEach(t => {
+        orig.tamanhos.forEach(t => {
           const inp = document.querySelector(`.inp-grade-lote[data-lote="${lIdx}"][data-tam="${t}"]`);
-          const q = inp ? (parseInt(inp.value, 10) || 0) : (lote.grade[t] || 0);
+          const q = inp ? Math.max(0, parseInt(inp.value, 10) || 0) : Math.max(0, parseInt(lote.grade?.[t], 10) || 0);
           lote.grade[t] = q;
           totLote += q;
         });
         lote.grade.total = totLote;
-        totalGeralAtribuido += totLote;
 
         const lblTot = document.querySelector(`.lbl-total-pecas-lote[data-lote="${lIdx}"]`);
         if (lblTot) lblTot.textContent = `${totLote} peças`;
 
         const inpVal = document.querySelector(`.inp-valor-repartir[data-lote="${lIdx}"]`);
-        const valPeca = inpVal ? (parseFloat(inpVal.value) || 0) : (lote.valorCosturaPeca || 7.50);
+        const rawVal = inpVal ? parseFloat(inpVal.value) : Number(lote.valorCosturaPeca);
+        const valPeca = Number.isFinite(rawVal) && rawVal >= 0 ? rawVal : 7.50;
         lote.valorCosturaPeca = valPeca;
-
-        const selSetor = document.querySelector(`.sel-setor-repartir[data-lote="${lIdx}"]`);
-        if (selSetor && selSetor.value) lote.setorDestino = selSetor.value;
 
         const selCost = document.querySelector(`.sel-costureira-repartir[data-lote="${lIdx}"]`);
         if (selCost && selCost.value) lote.costureiraId = selCost.value;
         const selResp = document.querySelector(`.sel-responsavel-repartir[data-lote="${lIdx}"]`);
-        if (selResp && selResp.value) {
-          lote.responsavelId = selResp.value;
+        if (selResp) {
+          lote.responsavelId = selResp.value || '';
           const pObj = prestadoresDisponiveis.find(p => p.id === selResp.value);
           if (pObj) {
             lote.responsavelNome = pObj.nome;
             lote.costureiraNome = pObj.nome;
+          } else {
+            lote.responsavelNome = '';
           }
         }
 
@@ -36074,31 +36185,155 @@
         }
       });
 
+      // 3. Agrupamento por Setor + Modelo para resumo e validação estrita de teto (100% por Setor + Modelo)
+      const gruposMap = new Map();
+      lotesTrabalho.forEach((lote, lIdx) => {
+        const modIdx = lote.modeloIndice || 0;
+        const orig = obterGradeModeloOriginal(modIdx);
+        const chave = `${lote.setorDestino}__MOD_${modIdx}`;
+        if (!gruposMap.has(chave)) {
+          gruposMap.set(chave, {
+            chave,
+            setor: lote.setorDestino,
+            modeloIndice: modIdx,
+            modeloNome: orig.item.produtoNome || os.produto || 'Modelo',
+            totalPedido: orig.total,
+            gradePedido: orig.grade,
+            tamanhos: orig.tamanhos,
+            totalAlocado: 0,
+            porTamanho: {},
+            lotesIndices: [],
+            temFichaZerada: false
+          });
+        }
+        const g = gruposMap.get(chave);
+        const totLote = lote.grade?.total || 0;
+        g.totalAlocado += totLote;
+        g.lotesIndices.push(lIdx);
+        if (totLote <= 0) g.temFichaZerada = true;
+        orig.tamanhos.forEach(t => {
+          g.porTamanho[t] = (g.porTamanho[t] || 0) + (parseInt(lote.grade?.[t], 10) || 0);
+        });
+      });
+
+      let temBloqueio = lotesTrabalho.length === 0;
+      let motivoBloqueio = lotesTrabalho.length === 0 ? 'Adicione ao menos uma etapa/setor para gerar fichas.' : '';
+      const chipsResumo = [];
+
+      gruposMap.forEach(g => {
+        const tamanhosExcedidos = g.tamanhos.filter(t => (g.porTamanho[t] || 0) > (g.gradePedido[t] || 0));
+        g.excedeuTotal = g.totalAlocado > g.totalPedido;
+        g.excedeuTamanho = tamanhosExcedidos.length > 0;
+        g.tamanhosExcedidos = tamanhosExcedidos;
+        g.zerado = g.totalAlocado <= 0;
+
+        if (g.excedeuTotal || g.excedeuTamanho || g.zerado || g.temFichaZerada) {
+          temBloqueio = true;
+          if (!motivoBloqueio) {
+            if (g.excedeuTotal || g.excedeuTamanho) {
+              motivoBloqueio = `O setor "${g.setor}" excedeu o limite do pedido (${g.totalAlocado}/${g.totalPedido} pçs). Ajuste as quantidades.`;
+            } else {
+              motivoBloqueio = `Existe etapa no setor "${g.setor}" com 0 peças. Preencha ou exclua a etapa zerada.`;
+            }
+          }
+        }
+
+        const modLabel = itensLista.length > 1 ? ` [${g.modeloNome}]` : '';
+        let icone = '✓';
+        let bg = '#dcfce7';
+        let fg = '#166534';
+        let bd = '#86efac';
+
+        if (g.excedeuTotal || g.excedeuTamanho || g.zerado || g.temFichaZerada) {
+          icone = '⛔';
+          bg = '#fee2e2';
+          fg = '#991b1b';
+          bd = '#ef4444';
+        } else if (g.totalAlocado < g.totalPedido) {
+          icone = '⚠️';
+          bg = '#fef3c7';
+          fg = '#92400e';
+          bd = '#f59e0b';
+        }
+
+        chipsResumo.push({
+          texto: `${icone} ${g.setor}${modLabel}: ${g.totalAlocado}/${g.totalPedido} pçs`,
+          bg,
+          fg,
+          bd
+        });
+      });
+
+      // 4. Atualiza atributo `max` dinâmico de cada input por tamanho e destaque visual nos cards
+      lotesTrabalho.forEach((lote, lIdx) => {
+        const modIdx = lote.modeloIndice || 0;
+        const chave = `${lote.setorDestino}__MOD_${modIdx}`;
+        const g = gruposMap.get(chave);
+        const orig = obterGradeModeloOriginal(modIdx);
+        const totLote = lote.grade?.total || 0;
+
+        orig.tamanhos.forEach(t => {
+          const inp = document.querySelector(`.inp-grade-lote[data-lote="${lIdx}"][data-tam="${t}"]`);
+          if (inp && g) {
+            const usadoPorOutros = Math.max(0, (g.porTamanho[t] || 0) - (parseInt(lote.grade?.[t], 10) || 0));
+            const maxDin = Math.max(0, (orig.grade[t] || 0) - usadoPorOutros);
+            inp.setAttribute('max', String(maxDin));
+            const excedeuEsteTam = (g.porTamanho[t] || 0) > (orig.grade[t] || 0);
+            inp.style.borderColor = excedeuEsteTam ? '#dc2626' : '#cbd5e1';
+            inp.style.background = excedeuEsteTam ? '#fef2f2' : '#ffffff';
+          }
+        });
+
+        const card = document.querySelector(`.card-repartir-modelo[data-lote="${lIdx}"]`);
+        const alertaEl = document.querySelector(`.alerta-erro-lote[data-lote="${lIdx}"]`);
+        const cardInvalido = (totLote <= 0) || (g && (g.excedeuTotal || g.excedeuTamanho));
+        if (card) {
+          card.style.borderColor = cardInvalido ? '#ef4444' : '#cbd5e1';
+          card.style.background = cardInvalido ? '#fef2f2' : '#ffffff';
+        }
+        if (alertaEl) {
+          if (cardInvalido) {
+            alertaEl.style.display = 'block';
+            if (totLote <= 0) {
+              alertaEl.textContent = '⚠️ Esta etapa está com 0 peças. Use "Puxar Saldo do Setor", informe as quantidades ou exclua a etapa.';
+            } else if (g.excedeuTamanho) {
+              alertaEl.textContent = `⛔ Quantidade excedida no setor ${lote.setorDestino} para o(s) tamanho(s): ${g.tamanhosExcedidos.map(x => String(x).toUpperCase()).join(', ')}.`;
+            } else {
+              alertaEl.textContent = `⛔ Soma do setor ${lote.setorDestino} (${g.totalAlocado} pçs) excede o total do pedido (${g.totalPedido} pçs).`;
+            }
+          } else {
+            alertaEl.style.display = 'none';
+            alertaEl.textContent = '';
+          }
+        }
+      });
+
       const badgeStatus = document.getElementById('badgeStatusDistribuicao');
       if (badgeStatus) {
-        if (totalGeralAtribuido === totalOriginalOS) {
-          badgeStatus.textContent = `✓ Grade 100% Distribuída (${totalGeralAtribuido}/${totalOriginalOS} peças em ${lotesTrabalho.length} divisões)`;
-          badgeStatus.style.background = '#dcfce7';
-          badgeStatus.style.color = '#166534';
-          badgeStatus.style.borderColor = '#86efac';
-        } else if (totalGeralAtribuido < totalOriginalOS) {
-          badgeStatus.textContent = `⚠️ Faltam distribuir ${totalOriginalOS - totalGeralAtribuido} peças (${totalGeralAtribuido}/${totalOriginalOS})`;
-          badgeStatus.style.background = '#fef3c7';
-          badgeStatus.style.color = '#92400e';
-          badgeStatus.style.borderColor = '#fde68a';
-        } else {
-          badgeStatus.textContent = `⛔ Excesso de ${totalGeralAtribuido - totalOriginalOS} peças distribuídas (${totalGeralAtribuido}/${totalOriginalOS})`;
-          badgeStatus.style.background = '#fee2e2';
-          badgeStatus.style.color = '#991b1b';
-          badgeStatus.style.borderColor = '#fca5a5';
-        }
+        badgeStatus.innerHTML = '';
+        chipsResumo.forEach(chip => {
+          const sp = document.createElement('span');
+          sp.textContent = chip.texto;
+          sp.style.cssText = `font-size:11px;font-weight:800;padding:3px 8px;border-radius:4px;background:${chip.bg};color:${chip.fg};border:1px solid ${chip.bd};display:inline-block;`;
+          badgeStatus.appendChild(sp);
+        });
       }
 
       const lblTotGeral = document.getElementById('lblTotalGeralFaccaoRepartir');
       if (lblTotGeral) lblTotGeral.textContent = formatarMoeda(totalValorGeral);
 
       const btnConf = document.getElementById('btnConfirmarRepartirOS');
-      if (btnConf) btnConf.innerHTML = `✂️ Confirmar e Gerar ${lotesTrabalho.length} Fichas Individuais`;
+      if (btnConf) {
+        btnConf.disabled = temBloqueio;
+        btnConf.style.opacity = temBloqueio ? '0.55' : '1';
+        btnConf.style.cursor = temBloqueio ? 'not-allowed' : 'pointer';
+        btnConf.style.background = temBloqueio ? '#dc2626' : '#047857';
+        btnConf.style.borderColor = temBloqueio ? '#b91c1c' : '#059669';
+        btnConf.title = temBloqueio ? motivoBloqueio : 'Gerar Fichas Técnicas individuais por setor/etapa';
+        btnConf.textContent = `✓ Confirmar e Gerar ${lotesTrabalho.length} ${lotesTrabalho.length === 1 ? 'Ficha' : 'Fichas'}`;
+      }
+
+      return { temBloqueio, motivoBloqueio, totalValorGeral };
     }
 
     function renderizarCardsLotesRepartir() {
@@ -36107,11 +36342,14 @@
 
       container.innerHTML = lotesTrabalho.map((lote, lIdx) => {
         const letra = lote.letra || gerarLetraLote(lIdx);
-        const itemModelo = itensLista[lote.modeloIndice || 0] || itensLista[0] || { produtoNome: os.produto || 'Uniforme', grade: os.grade || {}, corPrincipal: os.corTecido || 'A Definir', mockupUrl: os.mockupUrl || '' };
+        const modIdx = lote.modeloIndice || 0;
+        const orig = obterGradeModeloOriginal(modIdx);
+        const itemModelo = orig.item;
         const corTec = itemModelo.corPrincipal || itemModelo.corTecido || os.corTecido || 'A Definir';
         const mockSrc = lote.mockupUrl || itemModelo.mockupUrl || os.mockupUrl || (window.ERP_MOCKUPS ? window.ERP_MOCKUPS.gerarMockupSvg(lote.produtoNome, '#1e3a8a', '#ffffff', (os.cliente || 'TEXFY').substring(0, 6)) : '');
         const totPecas = lote.grade?.total || 0;
-        const tAtivos = extrairTamanhosDoModelo(itemModelo);
+        const tAtivos = orig.tamanhos;
+        const valMdoAtual = valorMdoValido(lote.valorCosturaPeca, 7.50);
 
         return `
           <div class="card-repartir-modelo" data-lote="${lIdx}" style="background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 6px; padding: 14px 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap;">
@@ -36126,21 +36364,21 @@
 
             <div style="flex: 1.3; min-width: 260px;">
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; gap: 6px;">
-                <div style="display: flex; align-items: center; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                   <span style="background: #0f172a; color: #ffffff; font-weight: 800; font-size: 11px; padding: 2px 7px; border-radius: 4px;">
-                    Divisão ${letra} (${os.id}-${letra})
+                    Etapa ${letra} (${os.id}-${letra})
                   </span>
                   <strong style="font-size: 13.5px; color: #0f172a;">${lote.produtoNome}</strong>
                 </div>
                 ${lotesTrabalho.length > 1 ? `
-                  <button type="button" class="btn btn-secondary btn-xs btn-remover-lote-repartir" data-lote="${lIdx}" style="color: #dc2626; border-color: #fca5a5; font-size: 10.5px; padding: 2px 7px; font-weight: 700; cursor: pointer;" title="Excluir esta divisão">&times; Excluir Divisão</button>
+                  <button type="button" class="btn btn-secondary btn-xs btn-remover-lote-repartir" data-lote="${lIdx}" style="color: #dc2626; border-color: #fca5a5; font-size: 10.5px; padding: 2px 7px; font-weight: 700; cursor: pointer;" title="Excluir esta etapa">&times; Excluir Etapa</button>
                 ` : ''}
               </div>
 
               ${itensLista.length > 1 ? `
                 <div style="margin-bottom: 8px;">
                   <label style="font-size: 10.5px; font-weight: 700; color: #0f172a; display: block; margin-bottom: 2px;">
-                    Modelo Têxtil desta Divisão:
+                    Modelo Têxtil desta Etapa:
                   </label>
                   <select class="form-select sel-modelo-repartir" data-lote="${lIdx}" style="font-size: 11.5px; padding: 4px 8px; font-weight: 700; color: #1e3a8a; height: auto;">
                     ${itensLista.map((it, itIdx) => `
@@ -36153,29 +36391,43 @@
               ` : ''}
 
               <div style="font-size: 11.5px; color: #475569; margin-bottom: 6px;">
-                Cor: <strong style="color: #1e3a8a;">${corTec}</strong> &bull; Total Desta Divisão: <strong style="color: #047857;" class="lbl-total-pecas-lote" data-lote="${lIdx}">${totPecas} peças</strong>
+                Cor: <strong style="color: #1e3a8a;">${corTec}</strong> &bull; Total Desta Etapa: <strong style="color: #047857;" class="lbl-total-pecas-lote" data-lote="${lIdx}">${totPecas} peças</strong>
               </div>
 
-              <!-- Inputs de Quantidades por Tamanho desta Divisão (100% Editável para qualquer lote) -->
+              <!-- Inputs de Quantidades por Tamanho desta Etapa / Setor (com trava por Setor + Modelo) -->
               <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; margin-top: 4px;">
-                <span style="font-size: 10.5px; color: #334155; font-weight: 800; display: block; margin-bottom: 6px;">
-                  📐 Quantidades por Tamanho para esta Divisão:
-                </span>
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;">
+                  <span style="font-size: 10.5px; color: #334155; font-weight: 800;">
+                    📐 Quantidades por Tamanho desta Etapa / Setor:
+                  </span>
+                  <button type="button" class="btn btn-secondary btn-xs btn-puxar-saldo-setor" data-lote="${lIdx}" style="font-size: 10px; padding: 2px 7px; font-weight: 800; color: #1d4ed8; background: #eff6ff; border: 1px solid #93c5fd; border-radius: 4px; cursor: pointer;" title="Preenche automaticamente 100% do saldo restante disponível neste setor para este modelo">
+                    ⚡ Puxar Saldo do Setor
+                  </button>
+                </div>
                 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                   ${tAtivos.map(t => {
-                    const qOrig = parseInt(itemModelo.grade?.[t] || os.grade?.[t], 10) || 0;
+                    const qOrig = orig.grade[t] || 0;
                     const qLote = lote.grade[t] || 0;
+                    let outrosMesmoSetor = 0;
+                    lotesTrabalho.forEach((oLote, oIdx) => {
+                      if (oIdx !== lIdx && oLote && oLote.setorDestino === lote.setorDestino && (oLote.modeloIndice || 0) === modIdx) {
+                        outrosMesmoSetor += parseInt(oLote.grade?.[t], 10) || 0;
+                      }
+                    });
+                    const maxTam = Math.max(0, qOrig - outrosMesmoSetor);
                     return `
                       <div style="display: flex; flex-direction: column; align-items: center; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 3px 6px; min-width: 50px;">
                         <label style="font-size: 10px; font-weight: 800; color: #1e40af; text-transform: uppercase; margin-bottom: 2px;">
-                          ${t} ${qOrig > 0 ? `<span style="font-size: 9px; color: #64748b;">(tot ${qOrig})</span>` : ''}
+                          ${t} ${qOrig > 0 ? `<span style="font-size: 9px; color: #64748b;">(máx ${qOrig})</span>` : ''}
                         </label>
-                        <input type="number" min="0" class="form-input inp-grade-lote" data-lote="${lIdx}" data-tam="${t}" value="${qLote}" style="font-size: 12px; font-weight: 800; text-align: center; padding: 2px 4px; width: 44px; height: auto;">
+                        <input type="number" min="0" max="${maxTam}" class="form-input inp-grade-lote" data-lote="${lIdx}" data-tam="${t}" value="${qLote}" style="font-size: 12px; font-weight: 800; text-align: center; padding: 2px 4px; width: 46px; height: auto;">
                       </div>
                     `;
                   }).join('')}
                 </div>
               </div>
+
+              <div class="alerta-erro-lote" data-lote="${lIdx}" style="display: none; margin-top: 8px; padding: 6px 10px; border-radius: 4px; background: #fee2e2; border: 1px solid #fca5a5; color: #991b1b; font-size: 11px; font-weight: 700;"></div>
 
             </div>
 
@@ -36233,12 +36485,12 @@
                   <label style="font-size: 10.5px; font-weight: 700; color: #0f172a; display: block; margin-bottom: 2px;">
                     Valor MDO / Pç (R$):
                   </label>
-                  <input type="number" step="0.50" min="0" class="form-input inp-valor-repartir" data-lote="${lIdx}" value="${(lote.valorCosturaPeca || 7.50).toFixed(2)}" style="font-size: 12px; font-weight: 800; padding: 4px 8px; text-align: right; height: auto;">
+                  <input type="number" step="0.50" min="0" class="form-input inp-valor-repartir" data-lote="${lIdx}" value="${valMdoAtual.toFixed(2)}" style="font-size: 12px; font-weight: 800; padding: 4px 8px; text-align: right; height: auto;">
                 </div>
                 <div style="text-align: right;">
                   <span style="font-size: 10px; color: #64748b; font-weight: 700; display: block;">Subtotal MDO:</span>
                   <strong class="lbl-subtotal-repartir" data-lote="${lIdx}" style="font-size: 13.5px; color: #15803d; font-family: monospace;">
-                    ${formatarMoeda((totPecas) * (lote.valorCosturaPeca || 7.50))}
+                    ${valMdoAtual > 0 ? formatarMoeda(totPecas * valMdoAtual) : 'Setor Interno (R$ 0,00)'}
                   </strong>
                 </div>
               </div>
@@ -36248,9 +36500,30 @@
         `;
       }).join('');
 
-      container.querySelectorAll('.inp-grade-lote, .inp-valor-repartir').forEach(inp => {
-        inp.addEventListener('input', recalcularTotaisLotes);
-        inp.addEventListener('change', recalcularTotaisLotes);
+      container.querySelectorAll('.inp-grade-lote').forEach(inp => {
+        inp.addEventListener('input', (e) => recalcularTotaisLotes(e));
+        inp.addEventListener('change', (e) => recalcularTotaisLotes(e));
+      });
+
+      container.querySelectorAll('.inp-valor-repartir').forEach(inp => {
+        inp.addEventListener('input', () => recalcularTotaisLotes());
+        inp.addEventListener('change', () => recalcularTotaisLotes());
+      });
+
+      container.querySelectorAll('.btn-puxar-saldo-setor').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const lIdx = parseInt(btn.getAttribute('data-lote'), 10);
+          const lote = lotesTrabalho[lIdx];
+          if (!lote) return;
+          const saldo = calcularSaldoDisponivelSetorModelo(lote.setorDestino, lote.modeloIndice || 0, lIdx);
+          lote.grade = saldo;
+          renderizarCardsLotesRepartir();
+          if (saldo.total > 0) {
+            mostrarToast(`✓ Saldo de ${saldo.total} peças puxado para ${lote.setorDestino}!`, 'green');
+          } else {
+            mostrarToast(`⚠️ Não há mais saldo disponível neste setor (${lote.setorDestino}) para este modelo.`, 'orange');
+          }
+        });
       });
 
       container.querySelectorAll('.sel-modelo-repartir').forEach(sel => {
@@ -36259,24 +36532,13 @@
           const mIdx = parseInt(e.target.value, 10);
           if (lotesTrabalho[lIdx]) {
             const itMod = itensLista[mIdx] || itensLista[0];
-            const tNovos = extrairTamanhosDoModelo(itMod);
-            const gradeAnterior = lotesTrabalho[lIdx].grade || {};
-            const novaGrade = {};
-            let novoTot = 0;
-            tNovos.forEach(t => {
-              const q = parseInt(gradeAnterior[t], 10) || 0;
-              novaGrade[t] = q;
-              novoTot += q;
-            });
-            novaGrade.total = novoTot;
-
-            lotesTrabalho[lIdx].modeloIndice = mIdx;
-            lotesTrabalho[lIdx].produtoNome = `${itMod.produtoNome} (Lote ${lotesTrabalho[lIdx].letra})`;
-            lotesTrabalho[lIdx].grade = novaGrade;
-            lotesTrabalho[lIdx].valorCosturaPeca = itMod.custoCostura || os.valorCosturaPeca || pedido.custoCostura || 7.50;
-            lotesTrabalho[lIdx].mockupUrl = itMod.mockupUrl || os.mockupUrl || '';
+            const lote = lotesTrabalho[lIdx];
+            lote.modeloIndice = mIdx;
+            lote.produtoNome = `${itMod.produtoNome} (Etapa ${lote.letra})`;
+            lote.grade = calcularSaldoDisponivelSetorModelo(lote.setorDestino, mIdx, lIdx);
+            lote.valorCosturaPeca = valorMdoValido(itMod.custoCostura ?? os.valorCosturaPeca ?? pedido.custoCostura, 7.50);
+            lote.mockupUrl = itMod.mockupUrl || os.mockupUrl || '';
             renderizarCardsLotesRepartir();
-            recalcularTotaisLotes();
           }
         });
       });
@@ -36297,9 +36559,21 @@
         sel.addEventListener('change', (e) => {
           const lIdx = parseInt(e.target.getAttribute('data-lote'), 10);
           const setorNome = e.target.value;
-          if (lotesTrabalho[lIdx]) {
-            lotesTrabalho[lIdx].setorDestino = setorNome;
-            recalcularTotaisLotes();
+          const lote = lotesTrabalho[lIdx];
+          if (lote) {
+            lote.setorDestino = setorNome;
+            if ((lote.grade?.total || 0) <= 0) {
+              lote.grade = calcularSaldoDisponivelSetorModelo(setorNome, lote.modeloIndice || 0, lIdx);
+            }
+            if (!lote.responsavelId) {
+              const sugResp = sugerirPrestadorParaSetor(setorNome);
+              if (sugResp) {
+                lote.responsavelId = sugResp.id;
+                lote.responsavelNome = sugResp.nome;
+                lote.costureiraNome = sugResp.nome;
+              }
+            }
+            renderizarCardsLotesRepartir();
           }
         });
       });
@@ -36341,7 +36615,6 @@
               }
             }
             renderizarCardsLotesRepartir();
-            recalcularTotaisLotes();
           });
         });
       });
@@ -36354,11 +36627,10 @@
             lotesTrabalho.forEach((l, i) => {
               l.idNum = i + 1;
               l.letra = gerarLetraLote(i);
-              const itMod = itensLista[l.modeloIndice || 0] || itensLista[0];
-              l.produtoNome = `${itMod.produtoNome} (Lote ${l.letra})`;
+              const itMod = itensLista[l.modeloIndice || 0] || itensLista[0] || { produtoNome: os.produto || 'Uniforme' };
+              l.produtoNome = `${itMod.produtoNome} (Etapa ${l.letra})`;
             });
             renderizarCardsLotesRepartir();
-            recalcularTotaisLotes();
           }
         });
       });
@@ -36374,7 +36646,7 @@
                 lotesTrabalho[lIdx].mockupUrl = b64;
                 const img = document.getElementById(`imgMockupRepartir_${lIdx}`);
                 if (img) img.src = b64;
-                mostrarToast(`✓ Mockup da Divisão ${lotesTrabalho[lIdx].letra} atualizado!`, 'green');
+                mostrarToast(`✓ Mockup da Etapa ${lotesTrabalho[lIdx].letra} atualizado!`, 'green');
               }
             } catch (err) {
               console.error(err);
@@ -36387,7 +36659,7 @@
       recalcularTotaisLotes();
     }
 
-    // BOTÃO ADICIONAR DIVISÃO (ILIMITADO): Adiciona quantas divisões o usuário desejar, respeitando o modelo escolhido!
+    // BOTÃO ADICIONAR NOVO SETOR / ETAPA: Puxa automaticamente 100% da grade do modelo (descontando apenas o que já estiver no mesmo setor + mesmo modelo)
     document.getElementById('btnAdicionarLoteRepartir')?.addEventListener('click', () => {
       const proximaLetra = gerarLetraLote(lotesTrabalho.length);
       const selModNovo = document.getElementById('selModeloNovaDivisao');
@@ -36395,49 +36667,38 @@
       const modIndicePadrao = selModNovo
         ? (parseInt(selModNovo.value, 10) || 0)
         : (ultimoLote ? (ultimoLote.modeloIndice || 0) : 0);
-      const itModelo = itensLista[modIndicePadrao] || itensLista[0];
-      const tAtivos = extrairTamanhosDoModelo(itModelo);
-      const gradeVazia = {};
-      tAtivos.forEach(t => gradeVazia[t] = 0);
-      gradeVazia.total = 0;
+      const itModelo = itensLista[modIndicePadrao] || itensLista[0] || { produtoNome: os.produto || 'Uniforme', grade: os.grade || {} };
 
-      const setorSugestao = ultimoLote ? ultimoLote.setorDestino : '4. Costura & Fechamento';
+      const setorSugestao = sugerirProximoSetorParaModelo(modIndicePadrao);
+      const gradeInicial = calcularSaldoDisponivelSetorModelo(setorSugestao, modIndicePadrao, -1);
+      const respSugerido = sugerirPrestadorParaSetor(setorSugestao);
 
       lotesTrabalho.push({
         idNum: lotesTrabalho.length + 1,
         letra: proximaLetra,
         modeloIndice: modIndicePadrao,
-        produtoNome: `${itModelo.produtoNome} (Lote ${proximaLetra})`,
-        grade: gradeVazia,
+        produtoNome: `${itModelo.produtoNome || os.produto} (Etapa ${proximaLetra})`,
+        grade: gradeInicial,
         setorDestino: setorSugestao,
-        responsavelId: (prestadoresDisponiveis.find(p => (p.setor || '').toLowerCase().includes(setorSugestao.toLowerCase())) || {}).id || '',
-        responsavelNome: (prestadoresDisponiveis.find(p => (p.setor || '').toLowerCase().includes(setorSugestao.toLowerCase())) || {}).nome || '',
+        responsavelId: respSugerido ? respSugerido.id : '',
+        responsavelNome: respSugerido ? respSugerido.nome : '',
         costureiraId: '',
         costureiraNome: os.costureiraDesignada || '',
-        valorCosturaPeca: itModelo.custoCostura || os.valorCosturaPeca || pedido.custoCostura || 7.50,
+        valorCosturaPeca: valorMdoValido(itModelo.custoCostura ?? os.valorCosturaPeca ?? pedido.custoCostura, 7.50),
         mockupUrl: itModelo.mockupUrl || os.mockupUrl || ''
       });
 
       renderizarCardsLotesRepartir();
-      recalcularTotaisLotes();
-      mostrarToast(`Nova Divisão (Lote ${proximaLetra}) adicionada! Defina o setor e as quantidades.`, 'blue');
+      mostrarToast(`Nova Etapa ${proximaLetra} (${setorSugestao}) adicionada com ${gradeInicial.total} peças disponíveis!`, 'blue');
     });
 
     renderizarCardsLotesRepartir();
-    recalcularTotaisLotes();
 
     document.getElementById('btnConfirmarRepartirOS')?.addEventListener('click', () => {
-      recalcularTotaisLotes();
-
-      const somaGeral = lotesTrabalho.reduce((acc, l) => acc + (l.grade?.total || 0), 0);
-      if (somaGeral !== totalOriginalOS) {
-        const confirmarMesmoAssim = confirm(
-          `Atenção na distribuição das peças:\n\n` +
-          `• Total Original da Ordem: ${totalOriginalOS} peças\n` +
-          `• Total Alocado nas Divisões: ${somaGeral} peças\n\n` +
-          `Deseja confirmar a divisão em ${lotesTrabalho.length} fichas mesmo assim?`
-        );
-        if (!confirmarMesmoAssim) return;
+      const validacao = recalcularTotaisLotes();
+      if (validacao && validacao.temBloqueio) {
+        mostrarToast(validacao.motivoBloqueio || 'Corrija as quantidades antes de gerar as fichas.', 'red');
+        return;
       }
 
       const subOrdens = [];
@@ -36456,8 +36717,9 @@
         const setorDestino = selSetor ? selSetor.value : (lote.setorDestino || '4. Costura & Fechamento');
         const inpVal = document.querySelector(`.inp-valor-repartir[data-lote="${idx}"]`);
         const parsedVal = parseFloat(inpVal ? inpVal.value : lote.valorCosturaPeca);
-        const valPeca = Number.isFinite(parsedVal) ? parsedVal : 7.50;
+        const valPeca = valorMdoValido(parsedVal, 7.50);
         const totalPecasMod = lote.grade?.total || 0;
+        const gradeClonada = JSON.parse(JSON.stringify(lote.grade || {}));
         const itemModelo = itensLista[lote.modeloIndice || 0] || itensLista[0] || { produtoNome: os.produto || 'Uniforme', grade: os.grade || {}, corPrincipal: os.corTecido || 'A Definir', mockupUrl: os.mockupUrl || '' };
         const modNome = lote.produtoNome;
         const corTec = itemModelo.corPrincipal || itemModelo.corTecido || os.corTecido || 'A Definir';
@@ -36474,8 +36736,8 @@
           pedidoNumero: os.pedidoNumero,
           cliente: os.cliente || (pedido && pedido.clienteNome) || (pedido && pedido.cliente) || "Cliente",
           produto: modNome,
-          itens: [Object.assign({}, itemModelo, { produtoNome: modNome, grade: lote.grade, setorDestino: setorDestino })],
-          grade: lote.grade || {},
+          itens: [Object.assign({}, itemModelo, { produtoNome: modNome, grade: gradeClonada, setorDestino: setorDestino })],
+          grade: gradeClonada,
           quantidadeTotal: totalPecasMod,
           corTecido: corTec,
           observacoesCoresDetalhes: obsCores,
@@ -36489,6 +36751,8 @@
           costureiraDesignada: costObj.nome,
           costureiraId: costObj.id,
           valorCosturaPeca: valPeca,
+          valorMdoPeca: valPeca,
+          valorTotalMdo: parseFloat((valPeca * totalPecasMod).toFixed(2)),
           responsavelCorte: os.responsavelCorte || (db.empresa && db.empresa.encarregadoCortePadrao) || 'A Definir',
           dataEntradaCorte: os.dataEntradaCorte || new Date().toISOString().split('T')[0],
           prazoPedidoDias: os.prazoPedidoDias,
@@ -36500,7 +36764,7 @@
           artesAplicacao: (Array.isArray(itemModelo.aplicacoes) && itemModelo.aplicacoes.length > 0)
             ? JSON.parse(JSON.stringify(itemModelo.aplicacoes))
             : (os.artesAplicacao || []).filter(a => !a.modeloNome || a.modeloNome === itemModelo.produtoNome),
-          instrucoesCorte: `Corte para ${totalPecasMod} peças de ${modNome} (Sub-OS ${letra} de ${lotesTrabalho.length}). Destino: [${setorDestino}]. Cor: ${corTec}.`,
+          instrucoesCorte: `Corte para ${totalPecasMod} peças de ${modNome} (Etapa ${letra} • ${os.id}-${letra}). Destino: [${setorDestino}]. Cor: ${corTec}.`,
           instrucoesCostura: setorDestino.toLowerCase().includes('costura')
             ? `Setor: ${setorDestino}. Costureira: ${costObj.nome}. Fechamento para ${totalPecasMod} peças de ${modNome}. Remuneração acordada: ${formatarMoeda(valPeca)}/un (Total a Pagar: ${formatarMoeda(valPeca * totalPecasMod)}). Fechamento confidencial.`
             : `Ordem interna destinada a ${setorDestino}. Total de ${totalPecasMod} peças de ${modNome}. Seguir especificações de grade e tolerância industrial de 2mm.`,
