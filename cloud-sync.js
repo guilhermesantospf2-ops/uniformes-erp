@@ -2206,7 +2206,7 @@ create policy "Acesso seguro atalhos confeccao"
           if (loadData && loadData.sucesso && loadData.found && loadData.db) {
             ultimaAtualizacaoRemota = Number(loadData.ultima_atualizacao_ms) || tsRemoto || Date.now();
             if (typeof realtimeCallbackRegistrado === 'function') {
-              realtimeCallbackRegistrado(loadData.db);
+              realtimeCallbackRegistrado(loadData.db, { emSegundoPlano: temModalOuEdicaoAtiva() });
             }
             definirTextoStatusNuvem('Nuvem Sincronizada', '#ecfdf5', '#047857');
             setTimeout(atualizarStatusNuvem, 2000);
@@ -2220,6 +2220,19 @@ create policy "Acesso seguro atalhos confeccao"
       }
     } finally {
       checkVersionEmAndamento = false;
+    }
+    return false;
+  }
+
+  function temModalOuEdicaoAtiva() {
+    if (typeof document === 'undefined') return false;
+    if (document.querySelector('.modal-overlay.active, #modalContainer .modal-overlay')) return true;
+    const ativo = document.activeElement;
+    if (ativo && ativo !== document.body && ativo !== document.documentElement) {
+      const tag = (ativo.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ativo.isContentEditable) {
+        return true;
+      }
     }
     return false;
   }
@@ -2282,7 +2295,9 @@ create policy "Acesso seguro atalhos confeccao"
         if (resData && resData.sucesso && resData.found && resData.db) {
           if (resData.ultima_atualizacao_ms > (ultimaAtualizacaoRemota + 500)) {
             ultimaAtualizacaoRemota = resData.ultima_atualizacao_ms;
-            if (typeof onAtualizacaoRemota === 'function') onAtualizacaoRemota(resData.db);
+            if (typeof onAtualizacaoRemota === 'function') {
+              onAtualizacaoRemota(resData.db, { emSegundoPlano: temModalOuEdicaoAtiva() });
+            }
           }
         }
       }).catch(() => {
@@ -2316,7 +2331,7 @@ create policy "Acesso seguro atalhos confeccao"
               if (reg && reg.db && reg.ultima_atualizacao_ms && reg.ultima_atualizacao_ms > (ultimaAtualizacaoRemota + 500)) {
                 ultimaAtualizacaoRemota = reg.ultima_atualizacao_ms;
                 if (typeof onAtualizacaoRemota === 'function') {
-                  onAtualizacaoRemota(reg.db);
+                  onAtualizacaoRemota(reg.db, { emSegundoPlano: temModalOuEdicaoAtiva() });
                 }
                 definirTextoStatusNuvem('Nuvem Sincronizada', '#ecfdf5', '#047857');
                 setTimeout(atualizarStatusNuvem, 2000);
@@ -2338,7 +2353,7 @@ create policy "Acesso seguro atalhos confeccao"
           if (data && data.db && data.ultimaAtualizacaoMs && data.ultimaAtualizacaoMs > (ultimaAtualizacaoRemota + 500)) {
             ultimaAtualizacaoRemota = data.ultimaAtualizacaoMs;
             if (typeof onAtualizacaoRemota === 'function') {
-              onAtualizacaoRemota(data.db);
+              onAtualizacaoRemota(data.db, { emSegundoPlano: temModalOuEdicaoAtiva() });
             }
           }
         }, err => {

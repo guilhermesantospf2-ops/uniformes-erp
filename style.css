@@ -467,6 +467,13 @@ body {
   overflow-x: hidden;
 }
 
+#pedidosContainerVisualizacao .table-wrapper {
+  max-height: calc(100vh - 235px);
+  overflow-x: auto;
+  overflow-y: auto;
+  position: relative;
+}
+
 /* Grades e Containers Flexíveis */
 .grid-cards-4 {
   display: grid;
@@ -708,9 +715,17 @@ body {
   box-shadow: 2px 0 5px rgba(0, 0, 0, 0.06);
 }
 
+.erp-table-pedidos thead th {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+}
+
 .erp-table-pedidos thead th:first-child {
   background-color: #f8fafc;
-  z-index: 12;
+  z-index: 20;
+  left: 0;
+  top: 0;
 }
 
 .erp-table-pedidos tbody tr td:first-child {

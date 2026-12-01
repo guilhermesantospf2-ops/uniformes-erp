@@ -1297,9 +1297,100 @@
   }
 
   // Estado da Aplicação
+  const STORAGE_KEY_FILTROS_PEDIDOS = 'texfy_filtros_pedidos_v1';
+  let estadoFiltrosPedidos = (() => {
+    try {
+      const raw = sessionStorage.getItem(STORAGE_KEY_FILTROS_PEDIDOS);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            busca: String(parsed.busca || ''),
+            status: String(parsed.status || 'TODOS'),
+            ordem: parsed.ordem === 'asc' ? 'asc' : 'desc',
+            visualizacao: parsed.visualizacao === 'kanban' ? 'kanban' : 'tabela',
+            scrollWindowY: Number(parsed.scrollWindowY) || 0,
+            scrollTabelaX: Number(parsed.scrollTabelaX) || 0,
+            scrollTabelaY: Number(parsed.scrollTabelaY) || 0,
+            scrollKanbanX: Number(parsed.scrollKanbanX) || 0,
+            scrollKanbanCols: (parsed.scrollKanbanCols && typeof parsed.scrollKanbanCols === 'object') ? parsed.scrollKanbanCols : {}
+          };
+        }
+      }
+    } catch (e) { }
+    return {
+      busca: '',
+      status: 'TODOS',
+      ordem: 'desc',
+      visualizacao: 'tabela',
+      scrollWindowY: 0,
+      scrollTabelaX: 0,
+      scrollTabelaY: 0,
+      scrollKanbanX: 0,
+      scrollKanbanCols: {}
+    };
+  })();
+
+  function salvarEstadoFiltrosPedidos() {
+    try {
+      sessionStorage.setItem(STORAGE_KEY_FILTROS_PEDIDOS, JSON.stringify(estadoFiltrosPedidos));
+    } catch (e) { }
+  }
+
+  function capturarEstadoFiltrosPedidos() {
+    const buscaEl = document.getElementById('filtroPedidoBusca');
+    const statusEl = document.getElementById('filtroPedidoStatus');
+    const ordemEl = document.getElementById('filtroPedidoOrdem');
+    if (buscaEl) estadoFiltrosPedidos.busca = buscaEl.value || '';
+    if (statusEl) estadoFiltrosPedidos.status = statusEl.value || 'TODOS';
+    if (ordemEl) estadoFiltrosPedidos.ordem = ordemEl.value === 'asc' ? 'asc' : 'desc';
+    estadoFiltrosPedidos.visualizacao = visualizacaoPedidos;
+    estadoFiltrosPedidos.ordem = ordenacaoPedidos;
+    estadoFiltrosPedidos.scrollWindowY = window.scrollY || window.pageYOffset || 0;
+
+    const tabelaWrap = document.querySelector('#pedidosContainerVisualizacao .table-wrapper');
+    if (tabelaWrap) {
+      estadoFiltrosPedidos.scrollTabelaX = tabelaWrap.scrollLeft || 0;
+      estadoFiltrosPedidos.scrollTabelaY = tabelaWrap.scrollTop || 0;
+    }
+    const kanbanBoard = document.querySelector('#pedidosContainerVisualizacao .kanban-board');
+    if (kanbanBoard) {
+      estadoFiltrosPedidos.scrollKanbanX = kanbanBoard.scrollLeft || 0;
+      const cols = {};
+      kanbanBoard.querySelectorAll('.kanban-col[data-col-id]').forEach(col => {
+        cols[col.getAttribute('data-col-id')] = col.scrollTop || 0;
+      });
+      estadoFiltrosPedidos.scrollKanbanCols = cols;
+    }
+    salvarEstadoFiltrosPedidos();
+  }
+
+  function restaurarScrollPedidos() {
+    requestAnimationFrame(() => {
+      if (estadoFiltrosPedidos.scrollWindowY > 0) {
+        window.scrollTo(0, estadoFiltrosPedidos.scrollWindowY);
+      }
+      const tabelaWrap = document.querySelector('#pedidosContainerVisualizacao .table-wrapper');
+      if (tabelaWrap) {
+        if (estadoFiltrosPedidos.scrollTabelaX > 0) tabelaWrap.scrollLeft = estadoFiltrosPedidos.scrollTabelaX;
+        if (estadoFiltrosPedidos.scrollTabelaY > 0) tabelaWrap.scrollTop = estadoFiltrosPedidos.scrollTabelaY;
+      }
+      const kanbanBoard = document.querySelector('#pedidosContainerVisualizacao .kanban-board');
+      if (kanbanBoard) {
+        if (estadoFiltrosPedidos.scrollKanbanX > 0) kanbanBoard.scrollLeft = estadoFiltrosPedidos.scrollKanbanX;
+        const cols = estadoFiltrosPedidos.scrollKanbanCols || {};
+        kanbanBoard.querySelectorAll('.kanban-col[data-col-id]').forEach(col => {
+          const cid = col.getAttribute('data-col-id');
+          if (cid && cols[cid] > 0) col.scrollTop = cols[cid];
+        });
+      }
+    });
+  }
+
+  let atualizacaoNuvemPendenteUI = false;
   let abaAtiva = 'abertura';
-  let visualizacaoPedidos = 'tabela'; // 'tabela' ou 'kanban'
-  let ordenacaoPedidos = 'desc'; // 'desc' (mais recentes primeiro) ou 'asc' (mais antigos primeiro)
+  let visualizacaoPedidos = estadoFiltrosPedidos.visualizacao; // 'tabela' ou 'kanban'
+  let ordenacaoPedidos = estadoFiltrosPedidos.ordem; // 'desc' (mais recentes primeiro) ou 'asc' (mais antigos primeiro)
   let filtroOSStatus = 'ATIVOS'; // 'ATIVOS' (pré-selecionado padrão), 'CANCELADOS', 'TODOS'
   let filtroOSBusca = '';
   let visualizacaoEstoque = 'saldos'; // 'saldos' ou 'historico'
@@ -2369,9 +2460,53 @@
     }
   }
 
+  function temModalOuCampoEmEdicao() {
+    if (modalPilha.length > 0 || document.querySelector('.modal-overlay.active, #modalContainer .modal-overlay')) {
+      return true;
+    }
+    const ativo = document.activeElement;
+    if (ativo && ativo !== document.body && ativo !== document.documentElement) {
+      const tag = (ativo.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ativo.isContentEditable) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function atualizarInterfacePreservandoEstado() {
+    atualizarBadges();
+    if (abaAtiva === 'pedidos') {
+      capturarEstadoFiltrosPedidos();
+      renderizarPedidos(true);
+      return;
+    }
+    const scrollYAntes = window.scrollY || window.pageYOffset || 0;
+    navegarPara(abaAtiva);
+    if (scrollYAntes > 0) {
+      requestAnimationFrame(() => window.scrollTo(0, scrollYAntes));
+    }
+  }
+
+  function aplicarAtualizacaoNuvemPendenteUI() {
+    if (!atualizacaoNuvemPendenteUI || temModalOuCampoEmEdicao()) return;
+    atualizacaoNuvemPendenteUI = false;
+    atualizarInterfacePreservandoEstado();
+  }
+
   function configurarEscutaNuvemRealtime() {
+    if (!window.__erpFocusoutSyncRegistrado) {
+      window.__erpFocusoutSyncRegistrado = true;
+      document.addEventListener('focusout', () => {
+        if (!atualizacaoNuvemPendenteUI) return;
+        setTimeout(() => {
+          aplicarAtualizacaoNuvemPendenteUI();
+        }, 120);
+      });
+    }
+
     if (window.ERP_CLOUD && typeof window.ERP_CLOUD.iniciarEscutaRealtime === 'function') {
-      window.ERP_CLOUD.iniciarEscutaRealtime((novoDb) => {
+      window.ERP_CLOUD.iniciarEscutaRealtime((novoDb, meta = {}) => {
         if (novoDb) {
           if (novoDb) delete novoDb.primeResetProducaoDefinitivo;
           if (db) delete db.primeResetProducaoDefinitivo;
@@ -2388,7 +2523,13 @@
             localStorage.setItem(k, JSON.stringify(compactarBancoParaStorage(db)));
           } catch (e) { }
           atualizarBadges();
-          navegarPara(abaAtiva);
+
+          if (meta?.emSegundoPlano || temModalOuCampoEmEdicao()) {
+            atualizacaoNuvemPendenteUI = true;
+            return;
+          }
+
+          atualizarInterfacePreservandoEstado();
           mostrarToast('Dados sincronizados em tempo real pela Nuvem!', 'green');
         }
       });
@@ -3951,6 +4092,9 @@
       modalContainer.innerHTML = '';
     }
     atualizarTravaScrollFundo();
+    if (atualizacaoNuvemPendenteUI && !temModalOuCampoEmEdicao()) {
+      requestAnimationFrame(() => aplicarAtualizacaoNuvemPendenteUI());
+    }
   }
 
   function fecharTodosModais() {
@@ -3958,6 +4102,9 @@
     if (modalContainer) modalContainer.innerHTML = '';
     document.querySelectorAll('.modal-overlay').forEach(el => el.remove());
     atualizarTravaScrollFundo();
+    if (atualizacaoNuvemPendenteUI && !temModalOuCampoEmEdicao()) {
+      requestAnimationFrame(() => aplicarAtualizacaoNuvemPendenteUI());
+    }
   }
 
   function configurarFechamentoModaisGlobal() {
@@ -5240,8 +5387,32 @@
     if (!pularSync && typeof sincronizarNumeracaoAoVivoComSefaz === 'function') {
       sincronizarNumeracaoAoVivoComSefaz(false);
     }
+    capturarEstadoFiltrosPedidos();
     pageTitleElem.textContent = 'Gestão Comercial, Orçamentos & Pedidos';
     pageBreadcrumbElem.textContent = 'SISTEMA > PEDIDOS & ORÇAMENTOS';
+
+    function obterPedidosFiltradosOrdenados(termoStr, statusStr) {
+      const termo = String(termoStr || '').toLowerCase();
+      const st = String(statusStr || 'TODOS');
+      const filtrados = (db.pedidos || []).filter(p => {
+        const matchesTermo = (p.clienteNome || '').toLowerCase().includes(termo) ||
+          (p.produtoNome || '').toLowerCase().includes(termo) ||
+          (p.numero || '').toString().includes(termo) ||
+          (p.motivoCancelamento || '').toLowerCase().includes(termo);
+        let matchesStatus = true;
+        if (st === 'TODOS') {
+          matchesStatus = true;
+        } else if (st === 'ATIVOS') {
+          matchesStatus = p.status !== 'Cancelado';
+        } else {
+          matchesStatus = (p.status === st);
+        }
+        return matchesTermo && matchesStatus;
+      });
+      return ordenarListaPedidos(filtrados);
+    }
+
+    const listaInicial = obterPedidosFiltradosOrdenados(estadoFiltrosPedidos.busca, estadoFiltrosPedidos.status);
 
     contentArea.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
@@ -5287,18 +5458,22 @@
       </div>
 
       <div id="pedidosContainerVisualizacao">
-        ${visualizacaoPedidos === 'tabela' ? renderizarTabelaPedidosHtml(ordenarListaPedidos(db.pedidos)) : renderizarKanbanPedidosHtml(ordenarListaPedidos(db.pedidos))}
+        ${visualizacaoPedidos === 'tabela' ? renderizarTabelaPedidosHtml(listaInicial) : renderizarKanbanPedidosHtml(listaInicial)}
       </div>
     `;
 
     // Eventos
     document.getElementById('btnViewTabela')?.addEventListener('click', () => {
       visualizacaoPedidos = 'tabela';
+      estadoFiltrosPedidos.visualizacao = 'tabela';
+      salvarEstadoFiltrosPedidos();
       renderizarPedidos();
     });
 
     document.getElementById('btnViewKanban')?.addEventListener('click', () => {
       visualizacaoPedidos = 'kanban';
+      estadoFiltrosPedidos.visualizacao = 'kanban';
+      salvarEstadoFiltrosPedidos();
       renderizarPedidos();
     });
 
@@ -5309,29 +5484,23 @@
     const statusSelect = document.getElementById('filtroPedidoStatus');
     const ordemSelect = document.getElementById('filtroPedidoOrdem');
 
+    if (buscaInput) buscaInput.value = estadoFiltrosPedidos.busca || '';
+    if (statusSelect) statusSelect.value = estadoFiltrosPedidos.status || 'TODOS';
+    if (ordemSelect) ordemSelect.value = estadoFiltrosPedidos.ordem || 'desc';
+
     function aplicarFiltros() {
       const termo = (buscaInput?.value || '').toLowerCase();
       const st = statusSelect?.value || 'TODOS';
       const ord = ordemSelect?.value || ordenacaoPedidos || 'desc';
       ordenacaoPedidos = ord;
 
-      const filtrados = db.pedidos.filter(p => {
-        const matchesTermo = (p.clienteNome || '').toLowerCase().includes(termo) ||
-          (p.produtoNome || '').toLowerCase().includes(termo) ||
-          (p.numero || '').toString().includes(termo) ||
-          (p.motivoCancelamento || '').toLowerCase().includes(termo);
-        let matchesStatus = true;
-        if (st === 'TODOS') {
-          matchesStatus = true;
-        } else if (st === 'ATIVOS') {
-          matchesStatus = p.status !== 'Cancelado';
-        } else {
-          matchesStatus = (p.status === st);
-        }
-        return matchesTermo && matchesStatus;
-      });
+      estadoFiltrosPedidos.busca = buscaInput?.value || '';
+      estadoFiltrosPedidos.status = st;
+      estadoFiltrosPedidos.ordem = ord;
+      estadoFiltrosPedidos.visualizacao = visualizacaoPedidos;
+      salvarEstadoFiltrosPedidos();
 
-      const ordenados = ordenarListaPedidos(filtrados);
+      const ordenados = obterPedidosFiltradosOrdenados(termo, st);
 
       const container = document.getElementById('pedidosContainerVisualizacao');
       if (container) {
@@ -5344,6 +5513,8 @@
 
     function alternarOrdenacaoPedidos() {
       ordenacaoPedidos = (ordenacaoPedidos === 'desc') ? 'asc' : 'desc';
+      estadoFiltrosPedidos.ordem = ordenacaoPedidos;
+      salvarEstadoFiltrosPedidos();
       const sel = document.getElementById('filtroPedidoOrdem');
       if (sel) sel.value = ordenacaoPedidos;
       aplicarFiltros();
@@ -5355,6 +5526,7 @@
     ordemSelect?.addEventListener('change', aplicarFiltros);
 
     configurarEventosPedidos();
+    restaurarScrollPedidos();
   }
 
   function ordenarListaPedidos(lista) {
