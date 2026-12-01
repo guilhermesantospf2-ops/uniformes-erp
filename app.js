@@ -3827,6 +3827,9 @@
     }
 
     abaAtiva = aba;
+    const isAbaPedidos = aba === 'pedidos';
+    document.documentElement.classList.toggle('aba-pedidos-ativa', isAbaPedidos);
+    document.body.classList.toggle('aba-pedidos-ativa', isAbaPedidos);
     fecharTodosModais();
 
     document.querySelectorAll('.menu-item[data-aba]').forEach(item => {

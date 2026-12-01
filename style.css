@@ -74,7 +74,7 @@ html {
   zoom: 1.25;
   -webkit-text-size-adjust: 100%;
   overflow-x: hidden;
-  overflow-y: scroll;
+  overflow-y: auto;
   max-width: 100%;
 }
 
@@ -464,14 +464,38 @@ body {
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-x: hidden;
+  overflow-y: auto;
 }
 
 #pedidosContainerVisualizacao .table-wrapper {
-  max-height: calc(100vh - 235px);
+  max-height: calc(100vh - 285px);
   overflow-x: auto;
   overflow-y: auto;
   position: relative;
+}
+
+html.aba-pedidos-ativa,
+body.aba-pedidos-ativa {
+  height: 100vh;
+  overflow: hidden;
+}
+
+body.aba-pedidos-ativa .erp-container,
+body.aba-pedidos-ativa .erp-main {
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+body.aba-pedidos-ativa .content-area {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 /* Grades e Containers Flexíveis */
