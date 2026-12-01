@@ -615,6 +615,28 @@ on public.erp_tenants
 for all
 using (true)
 with check (true);
+
+-- 5. Tabela de atalhos personalizados de Detalhes de Confecção por empresa (multi-tenant)
+create table if not exists public.erp_atalhos_confeccao (
+  id uuid default gen_random_uuid() primary key,
+  empresa_id text not null,
+  nome text not null,
+  texto text not null,
+  criado_em timestamp with time zone default timezone('utc'::text, now()) not null
+);
+
+create index if not exists idx_erp_atalhos_confeccao_empresa_id
+  on public.erp_atalhos_confeccao (empresa_id);
+
+alter table public.erp_atalhos_confeccao enable row level security;
+
+drop policy if exists "Acesso seguro atalhos confeccao" on public.erp_atalhos_confeccao;
+
+create policy "Acesso seguro atalhos confeccao"
+  on public.erp_atalhos_confeccao
+  for all
+  using (empresa_id is not null and empresa_id <> '')
+  with check (empresa_id is not null and empresa_id <> '');
 `;
 
   function obterSqlCriacaoTabelasSupabase() {
@@ -1600,6 +1622,26 @@ with check (true);
           mesclado = Object.assign({}, existente, item);
         }
         mesclado = preservarMockupsMesclado(mesclado, item, existente);
+        const vencedorTs = (tsLocal >= tsRemoto) ? item : existente;
+        const outroTs = (vencedorTs === item) ? existente : item;
+        if (!Array.isArray(mesclado.parcelas_detalhadas) || mesclado.parcelas_detalhadas.length === 0) {
+          const parcPreserv = (Array.isArray(vencedorTs.parcelas_detalhadas) && vencedorTs.parcelas_detalhadas.length > 0)
+            ? vencedorTs.parcelas_detalhadas
+            : ((Array.isArray(outroTs.parcelas_detalhadas) && outroTs.parcelas_detalhadas.length > 0) ? outroTs.parcelas_detalhadas : null);
+          if (parcPreserv) mesclado.parcelas_detalhadas = parcPreserv;
+        }
+        if (mesclado.entrada_valor == null && (vencedorTs.entrada_valor != null || outroTs.entrada_valor != null)) {
+          mesclado.entrada_valor = vencedorTs.entrada_valor ?? outroTs.entrada_valor;
+        }
+        if (!mesclado.entrada_forma && (vencedorTs.entrada_forma || outroTs.entrada_forma)) {
+          mesclado.entrada_forma = vencedorTs.entrada_forma || outroTs.entrada_forma;
+        }
+        if (!mesclado.entrada_data && (vencedorTs.entrada_data || outroTs.entrada_data)) {
+          mesclado.entrada_data = vencedorTs.entrada_data || outroTs.entrada_data;
+        }
+        if (!mesclado.pagamentoDetalhes && (vencedorTs.pagamentoDetalhes || outroTs.pagamentoDetalhes)) {
+          mesclado.pagamentoDetalhes = vencedorTs.pagamentoDetalhes || outroTs.pagamentoDetalhes;
+        }
         // BLINDAGEM ANTI-REGRESSÃO DE QUARENTENA: Se o pedido já foi aprovado em local OU remoto, NUNCA volta para Quarentena!
         if (item.quarentenaAprovada === true || existente.quarentenaAprovada === true ||
             (item.status && item.status !== 'Quarentena' && existente.status === 'Quarentena') ||
@@ -2642,6 +2684,130 @@ with check (true);
   });
 
   // Exposição Global do Módulo
+  // =========================================================================
+  // ATALHOS PERSONALIZADOS DE DETALHES DE CONFECÇÃO (MULTI-TENANT POR empresa_id)
+  // =========================================================================
+  function obterEmpresaIdAtalhos() {
+    const emp = obterEmpresaConfig();
+    return obterTenantId() || (emp && (emp.tenantId || emp.id)) || 'local_default';
+  }
+
+  function obterChaveStorageAtalhos(empresaId) {
+    return `TEXFY_ATALHOS_CONFECCAO_${empresaId || obterEmpresaIdAtalhos()}`;
+  }
+
+  function obterAtalhosConfeccaoLocal() {
+    const empresaId = obterEmpresaIdAtalhos();
+    try {
+      const raw = localStorage.getItem(obterChaveStorageAtalhos(empresaId));
+      if (raw) {
+        const lista = JSON.parse(raw);
+        if (Array.isArray(lista)) {
+          return lista.filter(a => a && a.nome && a.texto && (!a.empresa_id || a.empresa_id === empresaId));
+        }
+      }
+    } catch (e) {
+      console.warn('Erro ao ler atalhos locais:', e);
+    }
+    return [];
+  }
+
+  function salvarAtalhosConfeccaoLocal(lista, empresaId) {
+    const empId = empresaId || obterEmpresaIdAtalhos();
+    try {
+      const filtrada = (Array.isArray(lista) ? lista : []).map(a => ({
+        id: a.id || ('atalho-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)),
+        empresa_id: empId,
+        nome: String(a.nome || '').trim(),
+        texto: String(a.texto || '').trim(),
+        criado_em: a.criado_em || new Date().toISOString()
+      })).filter(a => a.nome && a.texto);
+      localStorage.setItem(obterChaveStorageAtalhos(empId), JSON.stringify(filtrada));
+      return filtrada;
+    } catch (e) {
+      console.warn('Erro ao salvar atalhos locais:', e);
+      return [];
+    }
+  }
+
+  async function carregarAtalhosConfeccao() {
+    const empresaId = obterEmpresaIdAtalhos();
+    const locais = obterAtalhosConfeccaoLocal();
+    if (isModoDemo() || !supabaseClient || !empresaId || empresaId === 'local_default') {
+      return locais;
+    }
+    try {
+      const { data, error } = await supabaseClient
+        .from('erp_atalhos_confeccao')
+        .select('id, empresa_id, nome, texto, criado_em')
+        .eq('empresa_id', empresaId)
+        .order('criado_em', { ascending: true });
+      if (!error && Array.isArray(data)) {
+        return salvarAtalhosConfeccaoLocal(data, empresaId);
+      }
+    } catch (e) {
+      console.warn('Fallback local para atalhos de confecção:', e);
+    }
+    return locais;
+  }
+
+  async function salvarAtalhoConfeccao(nome, texto) {
+    const empresaId = obterEmpresaIdAtalhos();
+    const nomeLimpo = String(nome || '').trim();
+    const textoLimpo = String(texto || '').trim();
+    if (!nomeLimpo || !textoLimpo) return null;
+
+    let novoAtalho = {
+      id: 'atalho-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+      empresa_id: empresaId,
+      nome: nomeLimpo,
+      texto: textoLimpo,
+      criado_em: new Date().toISOString()
+    };
+
+    if (!isModoDemo() && supabaseClient && empresaId && empresaId !== 'local_default') {
+      try {
+        const { data, error } = await supabaseClient
+          .from('erp_atalhos_confeccao')
+          .insert([{ empresa_id: empresaId, nome: nomeLimpo, texto: textoLimpo }])
+          .select('id, empresa_id, nome, texto, criado_em')
+          .single();
+        if (!error && data) {
+          novoAtalho = data;
+        }
+      } catch (e) {
+        console.warn('Erro ao salvar atalho no Supabase, mantendo local:', e);
+      }
+    }
+
+    const atuais = obterAtalhosConfeccaoLocal();
+    atuais.push(novoAtalho);
+    salvarAtalhosConfeccaoLocal(atuais, empresaId);
+    return novoAtalho;
+  }
+
+  async function excluirAtalhoConfeccao(atalhoId) {
+    const empresaId = obterEmpresaIdAtalhos();
+    if (!atalhoId) return false;
+
+    const atuais = obterAtalhosConfeccaoLocal();
+    const filtrados = atuais.filter(a => String(a.id) !== String(atalhoId));
+    salvarAtalhosConfeccaoLocal(filtrados, empresaId);
+
+    if (!isModoDemo() && supabaseClient && empresaId && empresaId !== 'local_default') {
+      try {
+        await supabaseClient
+          .from('erp_atalhos_confeccao')
+          .delete()
+          .eq('empresa_id', empresaId)
+          .eq('id', atalhoId);
+      } catch (e) {
+        console.warn('Erro ao excluir atalho no Supabase:', e);
+      }
+    }
+    return true;
+  }
+
   window.ERP_CLOUD = {
     obterEmpresaConfig,
     salvarEmpresaConfig,
@@ -2686,7 +2852,12 @@ with check (true);
     fundirBancosCompletos,
     fundirColecaoPorId,
     abrirModalConfigNuvem,
-    atualizarStatusNuvem
+    atualizarStatusNuvem,
+    // Atalhos personalizados de detalhes de confecção (multi-tenant)
+    obterAtalhosConfeccaoLocal,
+    carregarAtalhosConfeccao,
+    salvarAtalhoConfeccao,
+    excluirAtalhoConfeccao
   };
 })();
 

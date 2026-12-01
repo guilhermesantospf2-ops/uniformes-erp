@@ -106,3 +106,25 @@ create table if not exists public.erp_tokens (
 
 alter table public.erp_tokens enable row level security;
 create policy if not exists "Acesso seguro tokens de ativacao" on public.erp_tokens for all using (true) with check (true);
+
+-- 7. Tabela de atalhos personalizados de Detalhes de Confecção por empresa (multi-tenant)
+create table if not exists public.erp_atalhos_confeccao (
+  id uuid default gen_random_uuid() primary key,
+  empresa_id text not null,
+  nome text not null,
+  texto text not null,
+  criado_em timestamp with time zone default timezone('utc'::text, now()) not null
+);
+
+create index if not exists idx_erp_atalhos_confeccao_empresa_id
+  on public.erp_atalhos_confeccao (empresa_id);
+
+alter table public.erp_atalhos_confeccao enable row level security;
+
+drop policy if exists "Acesso seguro atalhos confeccao" on public.erp_atalhos_confeccao;
+
+create policy "Acesso seguro atalhos confeccao"
+  on public.erp_atalhos_confeccao
+  for all
+  using (empresa_id is not null and empresa_id <> '')
+  with check (empresa_id is not null and empresa_id <> '');

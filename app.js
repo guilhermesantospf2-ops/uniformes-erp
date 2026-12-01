@@ -810,11 +810,25 @@
     return [...PALETA_CORES_TEXTIL, ...filtradas];
   }
 
-  function gerarHTMLSeletorCoresIndustrial(prefixo, corAtual = 'Azul Marinho', obsAtual = '') {
-    const corNormalizada = (corAtual || 'Azul Marinho').trim();
+  function renderizarBotoesAtalhosCustomHtml(prefixo) {
+    const atalhos = (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterAtalhosConfeccaoLocal === 'function')
+      ? window.ERP_CLOUD.obterAtalhosConfeccaoLocal()
+      : [];
+    return atalhos.map(a => `
+      <span class="atalho-custom-chip" data-atalho-id="${a.id}" style="display: inline-flex; align-items: center; gap: 2px; background: #fff7ed; border: 1px solid #fdba74; border-radius: 4px; padding-right: 3px;">
+        <button type="button" class="btn-quick-detalhe" data-prefixo="${prefixo}" data-texto="${String(a.texto || '').replace(/"/g, '&quot;')}" style="border: none; background: transparent; padding-right: 2px;">+ ${a.nome}</button>
+        <button type="button" class="btn-excluir-atalho-detalhe" data-atalho-id="${a.id}" title="Excluir atalho personalizado" style="border: none; background: transparent; color: #c2410c; cursor: pointer; font-size: 11px; font-weight: 800; line-height: 1; padding: 0 2px;">&times;</button>
+      </span>
+    `).join('');
+  }
+
+  function gerarHTMLSeletorCoresIndustrial(prefixo, corAtual = '', obsAtual = '') {
+    const corNormalizada = (corAtual || '').trim();
     const paletaCompleta = obterPaletaCompletaCores();
-    const corAtivaObj = paletaCompleta.find(c => c.nome.toLowerCase() === corNormalizada.toLowerCase());
-    const hexAtivo = corAtivaObj ? corAtivaObj.hex : '#1e293b';
+    const corAtivaObj = corNormalizada
+      ? paletaCompleta.find(c => c.nome.toLowerCase() === corNormalizada.toLowerCase())
+      : null;
+    const hexAtivo = corAtivaObj ? corAtivaObj.hex : 'transparent';
 
     return `
       <!-- Seletor Industrial de Cores Têxteis com Busca em Tempo Real e Detalhes de Confecção -->
@@ -837,8 +851,8 @@
             <!-- Badge da Cor Ativa -->
           <div id="${prefixo}BadgeCorSelecionada" style="display: flex; align-items: center; gap: 7px; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 20px; padding: 3px 10px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
             <span style="font-size: 11px; color: var(--text-gray-500); font-weight: 600;">Cor Escolhida:</span>
-            <span id="${prefixo}CircleCorAtiva" class="swatch-circle" style="background-color: ${hexAtivo}; width: 14px; height: 14px; ${hexAtivo === '#ffffff' ? 'border: 1px solid #cbd5e1;' : ''}"></span>
-            <strong id="${prefixo}NomeCorAtiva" style="font-size: 12px; color: var(--text-primary);">${corNormalizada}</strong>
+            <span id="${prefixo}CircleCorAtiva" class="swatch-circle" style="background-color: ${hexAtivo}; width: 14px; height: 14px; ${(hexAtivo === '#ffffff' || hexAtivo === 'transparent') ? 'border: 1px solid #cbd5e1;' : ''}"></span>
+            <strong id="${prefixo}NomeCorAtiva" style="font-size: 12px; color: var(--text-primary);">${corNormalizada || 'Nenhuma cor'}</strong>
           </div>
         </div>
 
@@ -893,12 +907,26 @@
             <textarea id="${prefixo}ObservacoesCoresDetalhes" class="form-textarea" rows="2" style="font-size: 11px; resize: vertical; min-height: 52px; line-height: 1.35;" placeholder="Ex: Gola e punhos brancos com frisos laranjas (2mm). Peitilho interno branco. Recorte lateral dry fit amarelo...">${obsAtual || ''}</textarea>
 
             <!-- Botões de Inserção Rápida de Detalhes -->
-            <div style="display: flex; gap: 3px; margin-top: 5px; flex-wrap: wrap;">
+            <div style="display: flex; gap: 3px; margin-top: 5px; flex-wrap: wrap; align-items: center;" id="${prefixo}ListaAtalhosDetalhes">
               <span style="font-size: 9.5px; color: #7c2d12; font-weight: 700; align-self: center; margin-right: 2px;">+ Inserir:</span>
               <button type="button" class="btn-quick-detalhe" data-prefixo="${prefixo}" data-texto="Gola e punhos com friso contrastante">+ Gola/Punho Friso</button>
               <button type="button" class="btn-quick-detalhe" data-prefixo="${prefixo}" data-texto="Peitilho interno contrastante com botões combinando">+ Peitilho Interno</button>
               <button type="button" class="btn-quick-detalhe" data-prefixo="${prefixo}" data-texto="Recortes laterais respiráveis contrastantes">+ Recortes Laterais</button>
               <button type="button" class="btn-quick-detalhe" data-prefixo="${prefixo}" data-texto="Faixa refletiva de 5cm norma ABNT">+ Faixa Refletiva</button>
+              <span id="${prefixo}AtalhosCustomContainer" style="display: inline-flex; gap: 3px; flex-wrap: wrap; align-items: center;">
+                ${renderizarBotoesAtalhosCustomHtml(prefixo)}
+              </span>
+              <button type="button" id="${prefixo}BtnAbrirNovoAtalho" style="font-size: 10px; padding: 2px 7px; border: 1px dashed #c2410c; background: #ffffff; color: #9a3412; border-radius: 4px; cursor: pointer; font-weight: 700;" title="Criar novo atalho recorrente para esta empresa">+ Novo Atalho</button>
+            </div>
+            <div id="${prefixo}FormNovoAtalho" style="display: none; margin-top: 6px; padding: 8px; background: #fff7ed; border: 1px solid #fdba74; border-radius: 5px;">
+              <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 5px;">
+                <input type="text" id="${prefixo}InpNovoAtalhoNome" class="form-input" placeholder="Nome curto (ex: Gola V Ribana)" style="flex: 1; min-width: 140px; font-size: 11px; height: 28px; padding: 3px 7px;">
+                <input type="text" id="${prefixo}InpNovoAtalhoTexto" class="form-input" placeholder="Texto completo (ex: Gola V em ribana canelada na cor principal)" style="flex: 2; min-width: 210px; font-size: 11px; height: 28px; padding: 3px 7px;">
+              </div>
+              <div style="display: flex; justify-content: flex-end; gap: 6px;">
+                <button type="button" id="${prefixo}BtnCancelarNovoAtalho" class="btn btn-secondary btn-xs" style="font-size: 10px; padding: 2px 8px;">Cancelar</button>
+                <button type="button" id="${prefixo}BtnSalvarNovoAtalho" class="btn btn-primary btn-xs" style="font-size: 10px; padding: 2px 9px; font-weight: 700;">Salvar Atalho</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1003,19 +1031,94 @@
       }
     });
 
-    // Botões de inserção rápida de detalhes de confecção
-    container.querySelectorAll('.btn-quick-detalhe').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const texto = btn.getAttribute('data-texto');
-        if (!textareaObs || !texto) return;
-        const atual = textareaObs.value.trim();
-        if (!atual) {
-          textareaObs.value = texto;
-        } else if (!atual.toLowerCase().includes(texto.toLowerCase())) {
-          textareaObs.value = atual + '; ' + texto;
-        }
-        textareaObs.focus();
+    // Botões de inserção rápida de detalhes de confecção (padrões + personalizados)
+    function vincularEventosAtalhosDetalhes() {
+      const listaEl = container.querySelector(`#${prefixo}ListaAtalhosDetalhes`);
+      if (!listaEl) return;
+
+      listaEl.querySelectorAll('.btn-quick-detalhe').forEach(btn => {
+        btn.onclick = () => {
+          const texto = btn.getAttribute('data-texto');
+          if (!textareaObs || !texto) return;
+          const bruto = textareaObs.value;
+          const atual = bruto.trim();
+          if (!atual) {
+            textareaObs.value = texto;
+          } else if (!atual.toLowerCase().includes(texto.toLowerCase())) {
+            const sep = bruto.endsWith('\n') ? '' : (/[.!?]$/.test(atual) ? ' ' : '. ');
+            textareaObs.value = atual + sep + texto;
+          }
+          textareaObs.dispatchEvent(new Event('input', { bubbles: true }));
+          textareaObs.focus();
+        };
       });
+
+      listaEl.querySelectorAll('.btn-excluir-atalho-detalhe').forEach(btnDel => {
+        btnDel.onclick = async (e) => {
+          e.stopPropagation();
+          const atalhoId = btnDel.getAttribute('data-atalho-id');
+          if (!atalhoId) return;
+          if (window.ERP_CLOUD && typeof window.ERP_CLOUD.excluirAtalhoConfeccao === 'function') {
+            await window.ERP_CLOUD.excluirAtalhoConfeccao(atalhoId);
+          }
+          const customWrap = container.querySelector(`#${prefixo}AtalhosCustomContainer`);
+          if (customWrap) {
+            customWrap.innerHTML = renderizarBotoesAtalhosCustomHtml(prefixo);
+            vincularEventosAtalhosDetalhes();
+          }
+          mostrarToast('Atalho personalizado removido.', 'gray');
+        };
+      });
+    }
+
+    vincularEventosAtalhosDetalhes();
+
+    if (window.ERP_CLOUD && typeof window.ERP_CLOUD.carregarAtalhosConfeccao === 'function') {
+      window.ERP_CLOUD.carregarAtalhosConfeccao().then(() => {
+        const customWrap = container.querySelector(`#${prefixo}AtalhosCustomContainer`);
+        if (customWrap) {
+          customWrap.innerHTML = renderizarBotoesAtalhosCustomHtml(prefixo);
+          vincularEventosAtalhosDetalhes();
+        }
+      });
+    }
+
+    const formNovoAtalho = container.querySelector(`#${prefixo}FormNovoAtalho`);
+    const inpAtalhoNome = container.querySelector(`#${prefixo}InpNovoAtalhoNome`);
+    const inpAtalhoTexto = container.querySelector(`#${prefixo}InpNovoAtalhoTexto`);
+
+    container.querySelector(`#${prefixo}BtnAbrirNovoAtalho`)?.addEventListener('click', () => {
+      if (!formNovoAtalho) return;
+      const aberto = formNovoAtalho.style.display !== 'none';
+      formNovoAtalho.style.display = aberto ? 'none' : 'block';
+      if (!aberto && inpAtalhoNome) inpAtalhoNome.focus();
+    });
+
+    container.querySelector(`#${prefixo}BtnCancelarNovoAtalho`)?.addEventListener('click', () => {
+      if (formNovoAtalho) formNovoAtalho.style.display = 'none';
+      if (inpAtalhoNome) inpAtalhoNome.value = '';
+      if (inpAtalhoTexto) inpAtalhoTexto.value = '';
+    });
+
+    container.querySelector(`#${prefixo}BtnSalvarNovoAtalho`)?.addEventListener('click', async () => {
+      const nome = (inpAtalhoNome?.value || '').trim();
+      const texto = (inpAtalhoTexto?.value || '').trim();
+      if (!nome || !texto) {
+        mostrarToast('Informe o nome curto e o texto completo do atalho.', 'orange');
+        return;
+      }
+      if (window.ERP_CLOUD && typeof window.ERP_CLOUD.salvarAtalhoConfeccao === 'function') {
+        await window.ERP_CLOUD.salvarAtalhoConfeccao(nome, texto);
+      }
+      const customWrap = container.querySelector(`#${prefixo}AtalhosCustomContainer`);
+      if (customWrap) {
+        customWrap.innerHTML = renderizarBotoesAtalhosCustomHtml(prefixo);
+        vincularEventosAtalhosDetalhes();
+      }
+      if (formNovoAtalho) formNovoAtalho.style.display = 'none';
+      if (inpAtalhoNome) inpAtalhoNome.value = '';
+      if (inpAtalhoTexto) inpAtalhoTexto.value = '';
+      mostrarToast(`Atalho "+ ${nome}" salvo para sua empresa!`, 'green');
     });
 
     // Botão de Cadastrar Nova Cor
@@ -2946,12 +3049,12 @@
 
   function formatarDataBr(dataIso) {
     if (!dataIso) return '-';
-    const clean = dataIso.split('T')[0];
+    const clean = String(dataIso).trim().split(/[T\s]/)[0];
     const partes = clean.split('-');
     if (partes.length === 3) {
       return `${partes[2]}/${partes[1]}/${partes[0]}`;
     }
-    return dataIso;
+    return clean || '-';
   }
 
   function formatarDiaMes(dataIso) {
@@ -5267,17 +5370,15 @@
             </span>
           </div>
         </div>
-        <div class="table-wrapper" style="margin-bottom: 0;">
         <table class="erp-table erp-table-pedidos">
           <thead>
             <tr>
-              <th>Mockup 3x4</th>
               <th onclick="window.ERP.alternarOrdenacaoPedidos()" 
                   id="thSortNumeroData" 
-                  style="cursor: pointer; user-select: none; white-space: nowrap; min-width: 165px; transition: background 0.15s ease;" 
+                  style="cursor: pointer; user-select: none; white-space: nowrap; min-width: 225px; transition: background 0.15s ease;" 
                   title="Clique para alternar ordenação: Mais Recente ⇄ Mais Antigo">
                 <div style="display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;">
-                  <span style="font-weight: 800; font-size: 12px; color: var(--text-primary); white-space: nowrap;">Nº / DATA</span>
+                  <span style="font-weight: 800; font-size: 12px; color: var(--text-primary); white-space: nowrap;">PEDIDO / Nº & DATA</span>
                   <span class="badge-sort-indicador" style="white-space: nowrap; font-size: 10.5px; padding: 2.5px 8px; border-radius: 4px; background: ${ordenacaoPedidos === 'desc' ? '#e0f2fe' : '#fef3c7'}; color: ${ordenacaoPedidos === 'desc' ? '#0369a1' : '#b45309'}; border: 1px solid ${ordenacaoPedidos === 'desc' ? '#bae6fd' : '#fde68a'}; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; letter-spacing: 0.3px;">
                     ${ordenacaoPedidos === 'desc' ? '▼ Mais Recente' : '▲ Mais Antigo'}
                   </span>
@@ -5315,40 +5416,42 @@
         (Array.isArray(p.itens) && p.itens.length > 1 && p.itens.some(it => /\(Lote\s+[A-Z0-9]+\)/i.test(it.produtoNome || '')))
       );
       return `
-                <tr style="${isCancelado ? 'opacity: 0.88; background: #fff1f2;' : ''}">
+                <tr class="${isCancelado ? 'row-pedido-cancelado' : ''}" style="${isCancelado ? 'background: #fff1f2;' : ''}">
                   <td>
-                    <img src="${mockup}" class="mockup-thumb-3x4" data-pedido-id="${p.id}" alt="Mockup 3x4" title="Clique para abrir o mockup 3x4 na tela">
-                  </td>
-                  <td>
-                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-                      <span class="text-mono" style="font-weight: 800; font-size: 13px;">#${p.numero}</span>
-                      <span class="status-pill ${isCancelado ? 'status-red' : isOrcamento ? 'status-gray' : isQuarentena ? 'status-red' : 'status-green'}" 
-                            style="font-size: 8.5px; padding: 1.5px 5px; ${isCancelado ? 'background: #fee2e2; color: #b91c1c; border-color: #fca5a5; font-weight: 800;' : isOrcamento ? 'background: #e0f2fe; color: #0369a1; border-color: #bae6fd; font-weight: 800;' : ''}">
-                        ${isCancelado ? 'CANCELADO' : isOrcamento ? 'ORÇAMENTO' : isQuarentena ? 'QUARENTENA' : 'PEDIDO'}
-                      </span>
-                    </div>
-                    <span style="display: block; font-size: 10px; color: var(--text-gray-500); margin-top: 2px;">Criado: ${p.dataCriacao || '-'}</span>
-
-                    <!-- CONTAGEM REGRESSIVA DINÂMICA COM CORES DE URGÊNCIA (APENAS PEDIDOS CONFIRMADOS) -->
-                    <div style="margin-top: 6px;">
-                      ${countdown.badgeHtml}
-                      ${(!isOrcamento && !isCancelado) ? `
-                        <div class="countdown-bar-track" title="Tempo decorrido: ${countdown.percTempo}%">
-                          <div class="countdown-bar-fill" style="width: ${countdown.percTempo}%; background-color: ${countdown.corBarra};"></div>
+                    <div style="display: flex; align-items: flex-start; gap: 10px;">
+                      <img src="${mockup}" class="mockup-thumb-3x4" data-pedido-id="${p.id}" alt="Mockup 3x4" title="Clique para abrir o mockup 3x4 na tela">
+                      <div style="flex: 1; min-width: 145px;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
+                          <span class="text-mono" style="font-weight: 800; font-size: 13px;">#${p.numero}</span>
+                          <span class="status-pill ${isCancelado ? 'status-red' : isOrcamento ? 'status-gray' : isQuarentena ? 'status-red' : 'status-green'}" 
+                                style="font-size: 8.5px; padding: 1.5px 5px; ${isCancelado ? 'background: #fee2e2; color: #b91c1c; border-color: #fca5a5; font-weight: 800;' : isOrcamento ? 'background: #e0f2fe; color: #0369a1; border-color: #bae6fd; font-weight: 800;' : ''}">
+                            ${isCancelado ? 'CANCELADO' : isOrcamento ? 'ORÇAMENTO' : isQuarentena ? 'QUARENTENA' : 'PEDIDO'}
+                          </span>
                         </div>
-                      ` : ''}
-                    </div>
+                        <span style="display: block; font-size: 10px; color: var(--text-gray-500); margin-top: 2px;">Criado: ${p.dataCriacao || '-'}</span>
 
-                    ${isOrcamento ? `
-                      <div style="font-size: 9.5px; margin-top: 4px; color: #64748b; line-height: 1.3;">
-                        <span title="Prazo prometido que passará a contar após confirmação e sinal">⏱️ ${p.prazoPedidoDias || 15} dias úteis (após aprovação)</span>
+                        <!-- CONTAGEM REGRESSIVA DINÂMICA COM CORES DE URGÊNCIA (APENAS PEDIDOS CONFIRMADOS) -->
+                        <div style="margin-top: 6px;">
+                          ${countdown.badgeHtml}
+                          ${(!isOrcamento && !isCancelado) ? `
+                            <div class="countdown-bar-track" title="Tempo decorrido: ${countdown.percTempo}%">
+                              <div class="countdown-bar-fill" style="width: ${countdown.percTempo}%; background-color: ${countdown.corBarra};"></div>
+                            </div>
+                          ` : ''}
+                        </div>
+
+                        ${isOrcamento ? `
+                          <div style="font-size: 9.5px; margin-top: 4px; color: #64748b; line-height: 1.3;">
+                            <span title="Prazo prometido que passará a contar após confirmação e sinal">⏱️ ${p.prazoPedidoDias || 15} dias úteis (após aprovação)</span>
+                          </div>
+                        ` : (p.dataPrevisaoEntrega || p.dataMetaInterna) ? `
+                          <div style="font-size: 9.5px; margin-top: 5px; line-height: 1.3;">
+                            <span style="color: #1e40af; font-weight: 700;" title="Prazo Prometido ao Cliente">📅 Cli: ${p.dataPrevisaoEntrega || '-'}</span>
+                            ${p.dataMetaInterna ? `<br><span style="color: #0369a1; font-weight: 700;" title="Meta Interna Chão de Fábrica">🏭 Fáb: ${p.dataMetaInterna}</span>` : ''}
+                          </div>
+                        ` : ''}
                       </div>
-                    ` : (p.dataPrevisaoEntrega || p.dataMetaInterna) ? `
-                      <div style="font-size: 9.5px; margin-top: 5px; line-height: 1.3;">
-                        <span style="color: #1e40af; font-weight: 700;" title="Prazo Prometido ao Cliente">📅 Cli: ${p.dataPrevisaoEntrega || '-'}</span>
-                        ${p.dataMetaInterna ? `<br><span style="color: #0369a1; font-weight: 700;" title="Meta Interna Chão de Fábrica">🏭 Fáb: ${p.dataMetaInterna}</span>` : ''}
-                      </div>
-                    ` : ''}
+                    </div>
                   </td>
                   <td>
                     <strong style="color: var(--text-primary); font-size: 13px;">${p.clienteNome}</strong>
@@ -6104,20 +6207,38 @@
             </div>
 
             <!-- Condição Comercial & Parcelas do Saldo Cadastradas -->
-            ${(p.pagamentoDetalhes && p.pagamentoDetalhes.parcelas && p.pagamentoDetalhes.parcelas.length > 0) ? `
+            ${(() => {
+              const parcelasExibir = (p.pagamentoDetalhes && Array.isArray(p.pagamentoDetalhes.parcelas) && p.pagamentoDetalhes.parcelas.length > 0)
+                ? p.pagamentoDetalhes.parcelas
+                : (Array.isArray(p.parcelas_detalhadas) ? p.parcelas_detalhadas.map(pc => ({
+                    numero: pc.numero,
+                    valor: pc.valor,
+                    dataVencimento: pc.vencimento || pc.dataVencimento,
+                    formaPagamento: pc.forma_pagamento || pc.formaPagamento,
+                    status: pc.status || 'Pendente'
+                  })) : []);
+              if (!parcelasExibir.length) return '';
+              const qtdParcExib = p.pagamentoDetalhes?.parcelasQtd || parcelasExibir.length;
+              const formasUnicasExib = Array.from(new Set(parcelasExibir.map(pc => pc.forma_pagamento || pc.formaPagamento).filter(Boolean)));
+              const formaSaldoExib = formasUnicasExib.length > 0 ? formasUnicasExib.join(' / ') : (p.pagamentoDetalhes?.formaSaldo || 'A Combinar');
+              return `
               <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 14px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                   <strong style="font-size: 11.5px; color: #1e40af;">
-                    📅 Parcelas do Saldo (${p.pagamentoDetalhes.parcelasQtd}x via ${p.pagamentoDetalhes.formaSaldo}):
+                    📅 Parcelas do Saldo (${qtdParcExib}x via ${formaSaldoExib}):
                   </strong>
                   <span style="font-size: 10.5px; color: #1d4ed8; font-weight: 700;">${p.condicaoPagamento || ''}</span>
                 </div>
                 <div style="display: flex; flex-direction: column; gap: 4px;">
-                  ${p.pagamentoDetalhes.parcelas.map(parc => `
+                  ${parcelasExibir.map(parc => {
+                    const dtVencParc = parc.vencimento || parc.dataVencimento;
+                    const formaParc = parc.forma_pagamento || parc.formaPagamento || formaSaldoExib;
+                    return `
                     <div style="display: flex; justify-content: space-between; align-items: center; background: #ffffff; padding: 6px 10px; border-radius: 4px; border: 1px solid ${parc.status === 'Pago' ? '#86efac' : '#dbeafe'}; font-size: 11.5px;">
                       <div>
                         <strong>${parc.numero}ª Parcela</strong>
-                        <span style="color: var(--text-gray-500); margin-left: 8px;">Venc: ${formatarDataBr(parc.dataVencimento)}</span>
+                        <span style="color: var(--text-gray-500); margin-left: 8px;">Venc: ${formatarDataBr(dtVencParc)}</span>
+                        <span style="color: #1e40af; font-size: 10.5px; font-weight: 600; margin-left: 6px;">(${formaParc})</span>
                         <span class="status-pill ${parc.status === 'Pago' ? 'status-green' : 'status-yellow'}" style="font-size: 9px; margin-left: 6px;">
                           ${parc.status === 'Pago' ? '✓ QUITADA' : '🟡 PENDENTE'}
                         </span>
@@ -6125,16 +6246,18 @@
                       <div style="display: flex; align-items: center; gap: 8px;">
                         <strong class="text-mono" style="color: ${parc.status === 'Pago' ? '#166534' : '#b45309'};">${formatarMoeda(parc.valor)}</strong>
                         ${parc.status !== 'Pago' ? `
-                          <button type="button" class="btn btn-secondary btn-xs btn-preencher-parc-avulsa" data-val="${parc.valor}" data-parc="${parc.numero}" data-forma="${parc.formaPagamento}" style="font-size: 10px; font-weight: 700; color: #1d4ed8;">
+                          <button type="button" class="btn btn-secondary btn-xs btn-preencher-parc-avulsa" data-val="${parc.valor}" data-parc="${parc.numero}" data-forma="${formaParc}" style="font-size: 10px; font-weight: 700; color: #1d4ed8;">
                             Baixar Esta Parcela
                           </button>
                         ` : ''}
                       </div>
                     </div>
-                  `).join('')}
+                  `;
+                  }).join('')}
                 </div>
               </div>
-            ` : ''}
+            `;
+            })()}
 
             <!-- Histórico de Pagamentos se houver -->
             ${(historico.length > 0 || (jaPago > 0 && historico.length === 0)) ? `
@@ -7619,7 +7742,41 @@
     return 0;
   }
 
-  function criarItemModeloPadrao(idNum = 1, prodBase = null, padroes = null) {
+  function criarItemModeloPadrao(idNum = 1, prodBase = null, padroes = null, inicialVazio = false) {
+    if (inicialVazio) {
+      return {
+        id: 'ITEM-' + Date.now() + '-' + idNum,
+        produtoId: '',
+        produtoNome: '',
+        tipoMalhaPadrao: '',
+        corTecido: '',
+        corPrincipal: '',
+        observacoesCoresDetalhes: '',
+        grade: { pp: 0, p: 0, m: 0, g: 0, gg: 0, xg: 0, total: 0 },
+        aplicacoes: [],
+        unidadeTecido: 'kg',
+        consumosCustomizadosPorTamanho: null,
+        consumoTotalTecido: 0,
+        consumoUnitarioPonderado: 0,
+        custoTecidoKg: 0,
+        consumoTecido: 0,
+        margemErroTecido: 0,
+        custoAviamento: 0,
+        custoEstampaTotal: 0,
+        custoCostura: 0,
+        precoVendaUnitario: 0.00,
+        precosPorTamanho: {},
+        margemDesejada: 0,
+        aliquotaImposto: 0,
+        mockupUrl: '',
+        mockupUploadPersonalizado: false,
+        custoUnitarioProducao: 0,
+        valorTotalVenda: 0,
+        custoTotalProducao: 0,
+        lucroTotal: 0,
+        margemReal: 0
+      };
+    }
     const pdr = padroes || carregarPadroesSistema();
     const prod = prodBase || (db.produtosBase && db.produtosBase[0]) || {
       id: "PROD-001",
@@ -8223,7 +8380,7 @@
         margemReal: orcamentoExistente.margemLucroPercentual || 25.0
       }];
     } else {
-      itensOrcamento = [criarItemModeloPadrao(1, null, padroes)];
+      itensOrcamento = [criarItemModeloPadrao(1, null, padroes, true)];
     }
 
     let itemAtivoIndex = 0;
@@ -8260,6 +8417,7 @@
                 <label class="form-label">Cliente / Razão Social (Selecione ou Cadastre)</label>
                 <div class="inline-input-group">
                   <select id="orcClienteSelect" class="form-select">
+                    <option value="" ${!isEdicao ? 'selected' : ''}>-- Selecione um cliente --</option>
                     ${(db.clientes || []).map(c => {
       const isSel = isEdicao && (c.id === orcamentoExistente.clienteId || c.nomeFantasia === orcamentoExistente.clienteNome || c.nome === orcamentoExistente.clienteNome);
       return `<option value="${c.id}" ${isSel ? 'selected' : ''}>${c.nomeFantasia || c.nome || c.razaoSocial || 'Cliente'} • ${formatarTelefone(c.telefone)} (${c.cidade || 'SP'}/${c.uf || 'SP'})</option>`;
@@ -8388,6 +8546,7 @@
                   <div style="position: relative; width: 100%;">
                     <!-- Select original invisível para 100% de compatibilidade com rotinas do ERP -->
                     <select id="orcProdutoSelect" style="display: none;">
+                      <option value="">-- Selecione um Modelo --</option>
                       ${db.produtosBase.map(pr => `
                         <option value="${pr.id}">${pr.nome} [${pr.tipoMalhaPadrao}]</option>
                       `).join('')}
@@ -9080,14 +9239,8 @@
                 ${orcamentoExistente.status !== 'Orcamento' ? '💳 Salvar & Ajustar Pagamento' : 'Salvar & Dar Entrada no Pedido'}
               </button>
             ` : `
-              <button type="button" class="btn btn-secondary" id="btnSalvarApenasOrcamento" style="font-weight: 700;">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                Salvar Orçamento & Baixar Proposta
-              </button>
-
               <button type="button" class="btn btn-primary" id="btnAvancarParaPedidoOficial" style="font-weight: 800;">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
-                Avançar & Dar Entrada no Pedido
+                Avançar para Pagamento &amp; Finalização &gt;
               </button>
             `}
           </div>
@@ -9103,16 +9256,16 @@
 
       const selProd = document.getElementById('orcProdutoSelect');
       if (selProd) {
-        it.produtoId = selProd.value;
+        it.produtoId = selProd.value || '';
         const opt = selProd.options[selProd.selectedIndex];
-        it.produtoNome = opt ? opt.text.split('[')[0].trim() : it.produtoNome;
-        const prodObj = db.produtosBase.find(p => p.id === it.produtoId);
+        it.produtoNome = (it.produtoId && opt) ? opt.text.split('[')[0].trim() : '';
+        const prodObj = it.produtoId ? db.produtosBase.find(p => p.id === it.produtoId) : null;
         if (prodObj) it.tipoMalhaPadrao = prodObj.tipoMalhaPadrao;
       }
 
       const inpCor = document.getElementById('orcCorPrincipalTecido');
       if (inpCor) {
-        const valCor = (inpCor.value || 'Azul Marinho').trim();
+        const valCor = (inpCor.value || '').trim();
         it.corTecido = valCor;
         it.corPrincipal = valCor;
       }
@@ -9398,7 +9551,7 @@
         ${itensOrcamento.map((it, idx) => `
           <div class="modelo-tab-item ${idx === itemAtivoIndex ? 'active' : ''}" data-idx="${idx}" style="display: flex; align-items: center; gap: 6px;">
             ${it.mockupUrl ? `<img src="${it.mockupUrl}" style="width: 18px; height: 24px; aspect-ratio: 3/4; object-fit: contain; border-radius: 2px; border: 1px solid #cbd5e1; background: #fff; flex-shrink: 0;" alt="Mockup ${idx + 1}">` : ''}
-            <span>👕 ${idx + 1}. ${it.produtoNome.split(' ')[0]} ${it.produtoNome.split(' ')[1] || ''}</span>
+            <span>👕 ${idx + 1}. ${(it.produtoNome || '').trim() ? `${it.produtoNome.split(' ')[0]} ${it.produtoNome.split(' ')[1] || ''}` : 'Selecionar Modelo'}</span>
             <span class="modelo-tab-badge">${it.grade?.total || 0} pçs</span>
             ${itensOrcamento.length > 1 ? `
               <span class="modelo-tab-close" data-close-idx="${idx}" title="Excluir este modelo do pedido">&times;</span>
@@ -9455,6 +9608,13 @@
     }
 
     function atualizarVisualComboboxModelo(produtoId) {
+      if (!produtoId) {
+        const lblNome = document.getElementById('labelNomeModeloCombobox');
+        const badgeMalha = document.getElementById('badgeMalhaModeloCombobox');
+        if (lblNome) lblNome.textContent = 'Selecione um Modelo';
+        if (badgeMalha) badgeMalha.textContent = 'Nenhum selecionado';
+        return;
+      }
       const prod = (db.produtosBase || []).find(p => p.id === produtoId);
       const lblNome = document.getElementById('labelNomeModeloCombobox');
       const badgeMalha = document.getElementById('badgeMalhaModeloCombobox');
@@ -9787,13 +9947,13 @@
       // Seletor de Cores Industrial
       const boxCores = document.getElementById('boxSeletorCoresModelo');
       if (boxCores) {
-        boxCores.innerHTML = gerarHTMLSeletorCoresIndustrial('orc', it.corTecido || 'Azul Marinho', it.observacoesCoresDetalhes || '');
+        boxCores.innerHTML = gerarHTMLSeletorCoresIndustrial('orc', it.corTecido || '', it.observacoesCoresDetalhes || '');
         configurarEventosSeletorCores('orc', (corNome, corHex) => {
           it.corTecido = corNome;
           it.corPrincipal = corNome;
-          if (!it.mockupUploadPersonalizado && (!it.mockupUrl || !it.mockupUrl.startsWith('data:image/'))) {
+          if (it.produtoId && !it.mockupUploadPersonalizado && (!it.mockupUrl || !it.mockupUrl.startsWith('data:image/'))) {
             const cliId = document.getElementById('orcClienteSelect')?.value;
-            const cli = (db.clientes || []).find(c => c.id === cliId) || (db.clientes && db.clientes[0]);
+            const cli = cliId ? (db.clientes || []).find(c => c.id === cliId) : null;
             const sigla = (cli ? (cli.nomeFantasia || cli.nome || "TEXFY") : "TEXFY").toString().substring(0, 6);
             it.mockupUrl = window.ERP_MOCKUPS.gerarMockupSvg(it.produtoNome, corHex, "#ffffff", sigla);
             const prev = document.getElementById('previewMockup3x4Orc');
@@ -9805,7 +9965,7 @@
       // Mockup
       const prevMock = document.getElementById('previewMockup3x4Orc');
       if (prevMock) {
-        prevMock.src = it.mockupUrl || (window.ERP_MOCKUPS ? window.ERP_MOCKUPS.gerarMockupSvg(it.produtoNome, "#1e3a8a", "#ffffff", "TEXFY") : '');
+        prevMock.src = it.mockupUrl || (it.produtoId && window.ERP_MOCKUPS ? window.ERP_MOCKUPS.gerarMockupSvg(it.produtoNome, "#1e3a8a", "#ffffff", "TEXFY") : '');
       }
 
       // Grade Completa (Regular Alfabética + Numérica + Especiais + Infantis + Baby Look + Slim)
@@ -10486,7 +10646,14 @@
       const it = itensOrcamento[itemAtivoIndex];
       if (!it) return;
       const produtoId = document.getElementById('orcProdutoSelect')?.value;
-      const prod = db.produtosBase.find(pr => pr.id === produtoId) || db.produtosBase[0];
+      if (!produtoId) {
+        it.produtoId = '';
+        it.produtoNome = '';
+        it.tipoMalhaPadrao = '';
+        atualizarVisualComboboxModelo('');
+        return;
+      }
+      const prod = db.produtosBase.find(pr => pr.id === produtoId);
       if (prod) {
         it.produtoId = prod.id;
         it.produtoNome = prod.nome;
@@ -10836,29 +11003,37 @@
       }
     });
 
-    // Evento de troca de Cliente no Select: carrega automaticamente o padrão do cliente!
+    // Evento de troca de Cliente no Select: apenas sinaliza se há padrão salvo (carrega somente sob clique explícito)
     document.getElementById('orcClienteSelect')?.addEventListener('change', () => {
       const novoCliId = document.getElementById('orcClienteSelect')?.value;
       const it = itensOrcamento[itemAtivoIndex];
       if (!it) return;
 
-      if (!it.mockupUploadPersonalizado) {
-        const cli = (db.clientes || []).find(c => c.id === novoCliId);
+      if (it.produtoId && !it.mockupUploadPersonalizado) {
+        const cli = novoCliId ? (db.clientes || []).find(c => c.id === novoCliId) : null;
         const sigla = (cli ? (cli.nomeFantasia || cli.nome || "TEXFY") : "TEXFY").toString().substring(0, 6);
         it.mockupUrl = window.ERP_MOCKUPS.gerarMockupSvg(it.produtoNome, "#1e3a8a", "#ffffff", sigla);
         const prev = document.getElementById('previewMockup3x4Orc');
         if (prev) prev.src = it.mockupUrl;
       }
 
-      const res = obterPadraoCliente(novoCliId, it.produtoId);
+      const res = novoCliId ? obterPadraoCliente(novoCliId, it.produtoId) : null;
+      const badge = document.getElementById('badgePadraoClienteAtivo');
+      const btnRestaurar = document.getElementById('btnRestaurarPadraoCliente');
+      const ind = document.getElementById('indicadorPadraoCliente');
       if (res) {
-        aplicarPadraoClienteNoItem(it, res, true);
-      } else {
-        const badge = document.getElementById('badgePadraoClienteAtivo');
         if (badge) badge.style.display = 'none';
-        const btnRestaurar = document.getElementById('btnRestaurarPadraoCliente');
+        if (btnRestaurar) btnRestaurar.style.display = 'inline-block';
+        if (ind) {
+          ind.style.display = 'flex';
+          const txt = ind.querySelector('.txt-indicador-padrao');
+          if (txt) {
+            txt.textContent = '⭐ Cliente possui padrão salvo. Clique em "Recarregar" ou "Padrão do Cliente" se desejar aplicar.';
+          }
+        }
+      } else {
+        if (badge) badge.style.display = 'none';
         if (btnRestaurar) btnRestaurar.style.display = 'none';
-        const ind = document.getElementById('indicadorPadraoCliente');
         if (ind) ind.style.display = 'none';
       }
     });
@@ -11944,7 +12119,22 @@
 
 
       const clienteId = document.getElementById('orcClienteSelect')?.value;
-      const cliente = db.clientes.find(c => c.id === clienteId) || db.clientes[0];
+      const cliente = clienteId ? db.clientes.find(c => c.id === clienteId) : null;
+      if (!cliente) {
+        const selCli = document.getElementById('orcClienteSelect');
+        if (selCli) selCli.focus();
+        mostrarToast('Por favor, selecione o Cliente / Razão Social antes de salvar.', 'red');
+        return null;
+      }
+
+      const idxSemModelo = itensOrcamento.findIndex(it => !it.produtoId);
+      if (idxSemModelo !== -1) {
+        if (itemAtivoIndex !== idxSemModelo && typeof selecionarModeloAtivo === 'function') {
+          selecionarModeloAtivo(idxSemModelo);
+        }
+        mostrarToast(`Por favor, selecione o Modelo Têxtil / Base (Modelo ${idxSemModelo + 1}).`, 'red');
+        return null;
+      }
 
       const prazoClienteDias = parseInt(document.getElementById('inputPrazoClienteDias')?.value || 15, 10);
       const prazoInternoDias = parseInt(document.getElementById('inputPrazoInternoDias')?.value || 10, 10);
@@ -13042,12 +13232,6 @@
         abrirEtapaAvancarPedido(orcamentoExistente);
       });
     } else {
-      document.getElementById('btnSalvarApenasOrcamento')?.addEventListener('click', () => {
-        const dadosOrcamento = coletarDadosOrcamentoModal();
-        if (!dadosOrcamento) return;
-        salvarOrcamentoOuPedido('Orcamento', dadosOrcamento);
-      });
-
       document.getElementById('btnAvancarParaPedidoOficial')?.addEventListener('click', () => {
         const dadosOrcamento = coletarDadosOrcamentoModal();
         if (!dadosOrcamento) return;
@@ -13091,17 +13275,6 @@
       });
     }
     atualizarLiveDescontoOrc();
-
-    // Se for novo orçamento, carrega automaticamente o padrão do cliente inicial se existir
-    if (!isEdicao) {
-      const cliInicialId = document.getElementById('orcClienteSelect')?.value;
-      if (cliInicialId) {
-        const resInicial = obterPadraoCliente(cliInicialId, itensOrcamento[0]?.produtoId);
-        if (resInicial) {
-          aplicarPadraoClienteNoItem(itensOrcamento[0], resInicial, false);
-        }
-      }
-    }
   }
 
   // Salvar Orçamento Apenas
@@ -13275,21 +13448,63 @@
     const valorDescontoInputInicial = tipoDescontoInicial === 'perc'
       ? (parseFloat(dadosBase.valorDescontoInput ?? dadosBase.valorDescontoPerc ?? 0) || 0)
       : descontoInicialReais;
+    function obterDataHojeLocalIso() {
+      const d = new Date();
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function adicionarDiasIsoLocal(isoBase, dias) {
+      const limpo = String(isoBase || obterDataHojeLocalIso()).split('T')[0];
+      const partes = limpo.split('-').map(Number);
+      const d = (partes.length === 3 && !partes.some(isNaN))
+        ? new Date(partes[0], partes[1] - 1, partes[2])
+        : new Date();
+      d.setDate(d.getDate() + (parseInt(dias, 10) || 0));
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function normalizarFormaPagamentoParcela(forma) {
+      const f = String(forma || '').trim();
+      if (!f) return 'Boleto Bancário';
+      if (f === 'Boleto Bancário Faturado') return 'Boleto Bancário';
+      if (f === 'PIX na Entrega') return 'PIX';
+      if (f === 'Dinheiro na Entrega') return 'Dinheiro';
+      if (f === 'TED/Transferência') return 'Transferência';
+      return f;
+    }
+
     const totalVenda = dadosBase.valorBrutoVenda || ((dadosBase.valorTotal || dadosBase.valorTotalVenda || 0) + descontoInicialReais);
     const totalLiquidoInit = Math.max(0, totalVenda - descontoInicialReais);
     const pagPrev = dadosBase.pagamentoDetalhes || null;
     const jaEraOficialAvanco = !!(dadosBase.id && dadosBase.status && dadosBase.status !== 'Orcamento');
-    const valorEntradaInicial = pagPrev
-      ? Math.min(totalLiquidoInit, Number(pagPrev.valorEntrada) || 0)
+    const temEntradaPrev = (dadosBase.entrada_valor != null && !isNaN(dadosBase.entrada_valor)) || (pagPrev && (pagPrev.valorEntradaPrevisto != null || pagPrev.valorEntrada != null));
+    const valorEntradaInicial = temEntradaPrev
+      ? Math.min(totalLiquidoInit, Number(dadosBase.entrada_valor ?? pagPrev?.valorEntradaPrevisto ?? pagPrev?.valorEntrada) || 0)
       : totalLiquidoInit * 0.5;
-    const percEntradaInicial = pagPrev
-      ? (pagPrev.percEntrada != null ? Number(pagPrev.percEntrada) : (totalLiquidoInit > 0 ? Math.round((valorEntradaInicial / totalLiquidoInit) * 100) : 0))
+    const percEntradaInicial = temEntradaPrev
+      ? (pagPrev?.percEntrada != null ? Number(pagPrev.percEntrada) : (totalLiquidoInit > 0 ? Math.round((valorEntradaInicial / totalLiquidoInit) * 100) : 0))
       : 50;
-    const formaEntradaInicial = pagPrev?.formaEntrada || 'PIX';
+    const formaEntradaInicial = dadosBase.entrada_forma || pagPrev?.formaEntrada || 'PIX';
+    const dataEntradaInicial = (dadosBase.entrada_data || pagPrev?.dataEntrada || obterDataHojeLocalIso()).split('T')[0];
     const taxaEntradaInicial = (pagPrev?.taxaEntradaPerc != null && !isNaN(pagPrev.taxaEntradaPerc)) ? Number(pagPrev.taxaEntradaPerc) : 0;
     const sinalCompensadoInicial = pagPrev ? !!pagPrev.sinalCompensado : false;
-    const formaSaldoInicial = pagPrev?.formaSaldo || 'Cartão de Crédito';
-    const parcelasQtdInicial = parseInt(pagPrev?.parcelasQtd, 10) || 2;
+    const formaSaldoInicial = normalizarFormaPagamentoParcela(
+      (Array.isArray(dadosBase.parcelas_detalhadas) && dadosBase.parcelas_detalhadas[0]?.forma_pagamento) ||
+      pagPrev?.formaSaldo ||
+      'Boleto Bancário'
+    );
+    const parcelasQtdInicial = Math.min(24, Math.max(1, parseInt(
+      (Array.isArray(dadosBase.parcelas_detalhadas) && dadosBase.parcelas_detalhadas.length > 0 ? dadosBase.parcelas_detalhadas.length : null) ||
+      pagPrev?.parcelasQtd ||
+      2,
+      10
+    ) || 2));
     const taxaSaldoInicial = (pagPrev?.taxaSaldoPerc != null && !isNaN(pagPrev.taxaSaldoPerc)) ? Number(pagPrev.taxaSaldoPerc) : 2.50;
 
     const modalEl = criarModalCamada(`
@@ -13577,16 +13792,21 @@
                     <input type="number" id="finValorSinalRecebido" class="form-input text-mono" style="font-weight: 800; font-size: 14px; color: var(--color-green);" value="${valorEntradaInicial.toFixed(2)}" step="10.00">
                   </div>
 
-                  <div class="form-group" style="flex: 1.4;">
+                  <div class="form-group" style="flex: 1.3;">
                     <label class="form-label">Forma de Pagto (Entrada)</label>
                     <select id="finFormaPagamentoSinal" class="form-select" style="font-size: 12px;">
                       <option value="PIX" ${formaEntradaInicial === 'PIX' ? 'selected' : ''}>PIX (Banco da Confecção)</option>
                       <option value="Dinheiro" ${formaEntradaInicial === 'Dinheiro' ? 'selected' : ''}>Dinheiro em Espécie</option>
                       <option value="Cartão de Débito" ${formaEntradaInicial === 'Cartão de Débito' ? 'selected' : ''}>Cartão de Débito</option>
                       <option value="Cartão de Crédito" ${formaEntradaInicial === 'Cartão de Crédito' ? 'selected' : ''}>Cartão de Crédito (1x)</option>
-                      <option value="TED/Transferência" ${formaEntradaInicial === 'TED/Transferência' ? 'selected' : ''}>TED / Transferência Bancária</option>
-                      <option value="Boleto à Vista" ${formaEntradaInicial === 'Boleto à Vista' ? 'selected' : ''}>Boleto Bancário à Vista</option>
+                      <option value="Transferência" ${(formaEntradaInicial === 'Transferência' || formaEntradaInicial === 'TED/Transferência') ? 'selected' : ''}>TED / Transferência Bancária</option>
+                      <option value="Boleto Bancário" ${(formaEntradaInicial === 'Boleto Bancário' || formaEntradaInicial === 'Boleto à Vista') ? 'selected' : ''}>Boleto Bancário à Vista</option>
                     </select>
+                  </div>
+
+                  <div class="form-group" style="flex: 1.05;">
+                    <label class="form-label">Data da Entrada</label>
+                    <input type="date" id="finDataEntrada" class="form-input" value="${dataEntradaInicial}" style="font-size: 12px; font-weight: 700;">
                   </div>
 
                   <div class="form-group" style="flex: 1.2;">
@@ -13622,30 +13842,30 @@
                 </div>
 
                 <div class="form-row">
-                  <div class="form-group" style="flex: 1.5;">
-                    <label class="form-label">Forma de Pagto do Saldo</label>
+                  <div class="form-group" style="flex: 1.4;">
+                    <label class="form-label">Forma de Pagto Padrão do Saldo</label>
                     <select id="finFormaPagamentoSaldo" class="form-select" style="font-size: 12px;">
-                      <option value="Cartão de Crédito" ${formaSaldoInicial === 'Cartão de Crédito' ? 'selected' : ''}>Cartão de Crédito Parcelado</option>
-                      <option value="Boleto Bancário Faturado" ${formaSaldoInicial === 'Boleto Bancário Faturado' ? 'selected' : ''}>Boleto Bancário Faturado</option>
-                      <option value="PIX na Entrega" ${formaSaldoInicial === 'PIX na Entrega' ? 'selected' : ''}>PIX na Entrega</option>
-                      <option value="Dinheiro na Entrega" ${formaSaldoInicial === 'Dinheiro na Entrega' ? 'selected' : ''}>Dinheiro na Entrega</option>
+                      <option value="Boleto Bancário" ${formaSaldoInicial === 'Boleto Bancário' ? 'selected' : ''}>Boleto Bancário</option>
+                      <option value="PIX" ${formaSaldoInicial === 'PIX' ? 'selected' : ''}>PIX</option>
+                      <option value="Cartão de Crédito" ${formaSaldoInicial === 'Cartão de Crédito' ? 'selected' : ''}>Cartão de Crédito</option>
+                      <option value="Transferência" ${formaSaldoInicial === 'Transferência' ? 'selected' : ''}>Transferência</option>
+                      <option value="Dinheiro" ${formaSaldoInicial === 'Dinheiro' ? 'selected' : ''}>Dinheiro</option>
                       <option value="Cheque Pré-datado" ${formaSaldoInicial === 'Cheque Pré-datado' ? 'selected' : ''}>Cheque Pré-datado</option>
-                      <option value="Carnê / Duplicata" ${formaSaldoInicial === 'Carnê / Duplicata' ? 'selected' : ''}>Carnê / Duplicata da Fábrica</option>
+                      <option value="Carnê / Duplicata" ${formaSaldoInicial === 'Carnê / Duplicata' ? 'selected' : ''}>Carnê / Duplicata</option>
                     </select>
                   </div>
 
-                  <div class="form-group" style="flex: 1.3;">
-                    <label class="form-label">Parcelamento do Saldo</label>
-                    <select id="finParcelasSaldoQtd" class="form-select" style="font-size: 12px; font-weight: 700;">
-                      <option value="1" ${parcelasQtdInicial === 1 ? 'selected' : ''}>1x (À Vista na Entrega)</option>
-                      <option value="2" ${parcelasQtdInicial === 2 ? 'selected' : ''}>2x (30 / 60 dias)</option>
-                      <option value="3" ${parcelasQtdInicial === 3 ? 'selected' : ''}>3x (30 / 60 / 90 dias)</option>
-                      <option value="4" ${parcelasQtdInicial === 4 ? 'selected' : ''}>4x (30 / 60 / 90 / 120 dias)</option>
-                      <option value="5" ${parcelasQtdInicial === 5 ? 'selected' : ''}>5x (Mensal)</option>
-                      <option value="6" ${parcelasQtdInicial === 6 ? 'selected' : ''}>6x (Mensal)</option>
-                      <option value="10" ${parcelasQtdInicial === 10 ? 'selected' : ''}>10x (Mensal)</option>
-                      <option value="12" ${parcelasQtdInicial === 12 ? 'selected' : ''}>12x (Mensal)</option>
-                    </select>
+                  <div class="form-group" style="flex: 1.35;">
+                    <label class="form-label">Quantidade de Parcelas (1 a 24)</label>
+                    <div style="display: flex; align-items: center; gap: 4px;">
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnMenosParcelasSaldo" style="padding: 6px 10px; font-weight: 800;" title="Diminuir 1 parcela">-</button>
+                      <input type="number" id="finParcelasSaldoQtd" class="form-input text-mono" min="1" max="24" step="1" list="listaParcelasSaldoLivres" value="${parcelasQtdInicial}" style="font-size: 13px; font-weight: 800; text-align: center;">
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnMaisParcelasSaldo" style="padding: 6px 10px; font-weight: 800;" title="Aumentar 1 parcela">+</button>
+                      <span style="font-size: 12px; font-weight: 700; color: #1e40af; white-space: nowrap;">x</span>
+                    </div>
+                    <datalist id="listaParcelasSaldoLivres">
+                      ${Array.from({ length: 24 }, (_, idx) => `<option value="${idx + 1}">${idx + 1}x</option>`).join('')}
+                    </datalist>
                   </div>
 
                   <div class="form-group" style="flex: 1.2;">
@@ -13676,12 +13896,20 @@
             </div>
           </div>
 
-          <div class="modal-footer">
+          <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
             <button type="button" class="btn btn-secondary" onclick="window.ERP.fecharModal()">Voltar</button>
-            <button type="button" class="btn btn-green" id="btnConfirmarSalvarPedidoFinal" style="font-weight: 800;">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
-              Confirmar Entrada no Pedido & Gerar OS
-            </button>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+              ${!jaEraOficialAvanco ? `
+                <button type="button" class="btn btn-secondary" id="btnSalvarOrcamentoTela2" style="font-weight: 700; background: #eff6ff; border-color: #93c5fd; color: #1e40af;">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+                  Salvar Apenas Orçamento &amp; Ver Proposta
+                </button>
+              ` : ''}
+              <button type="button" class="btn btn-green" id="btnConfirmarSalvarPedidoFinal" style="font-weight: 800;">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                Confirmar Entrada no Pedido &amp; Gerar OS
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -13800,6 +14028,16 @@
       return { tipoDesc, descontoReais, descontoPerc };
     }
 
+    function obterQtdParcelasSaldo() {
+      let qtd = parseInt(selParcSaldo?.value, 10);
+      if (isNaN(qtd) || qtd < 1) qtd = 1;
+      if (qtd > 24) qtd = 24;
+      if (selParcSaldo && String(selParcSaldo.value) !== String(qtd) && document.activeElement !== selParcSaldo) {
+        selParcSaldo.value = qtd;
+      }
+      return qtd;
+    }
+
     function recalcularSaldoAvanco(origem) {
       if (!inpValorAvanco || !boxSaldoContainer) return;
       const inpTotalPedidoAvanco = document.getElementById('finValorTotalPedido');
@@ -13856,6 +14094,9 @@
         lblTaxaEntrada.style.color = taxaEntradaR > 0 ? '#dc2626' : '#16a34a';
       }
 
+      const qtdParc = obterQtdParcelasSaldo();
+      const formaSaldoTxt = normalizarFormaPagamentoParcela(selFormaSaldo?.value || 'Boleto Bancário');
+
       // Painel do Saldo Remanescente
       if (remanescente > 0) {
         boxSaldoContainer.style.display = 'block';
@@ -13869,10 +14110,7 @@
           lblTaxaSaldo.style.color = taxaSaldoR > 0 ? '#dc2626' : '#16a34a';
         }
 
-        // Parcelas do Saldo 100% Editáveis (Datas e Valores personalizados)
-        const qtdParc = parseInt(selParcSaldo?.value || 1, 10);
-        const formaSaldoTxt = selFormaSaldo?.value || 'Boleto Bancário Faturado';
-
+        // Parcelas do Saldo 100% Editáveis (Datas, Valores e Formas personalizados)
         sincronizarParcelasSaldoEditaveis(remanescente, qtdParc, formaSaldoTxt, origem);
       } else {
         boxSaldoContainer.style.display = 'none';
@@ -13881,14 +14119,14 @@
 
       // Resumo Consolidado & Líquido Real da Fábrica
       const taxaTotalGeral = taxaEntradaR + (remanescente > 0 ? ((remanescente * (parseFloat(inpTaxaSaldo?.value || 0))) / 100) : 0);
-      const liquidoFabrica = Math.max(0, totalVenda - taxaTotalGeral);
+      const liquidoFabrica = Math.max(0, totalLiquido - taxaTotalGeral);
 
       if (boxResumoConsol) {
         boxResumoConsol.innerHTML = `
           <div style="display: flex; gap: 14px; flex-wrap: wrap; align-items: center;">
             <div>
               <span style="font-size: 10px; color: var(--text-gray-500); display: block;">Total do Pedido:</span>
-              <strong class="text-mono" style="font-size: 13.5px; color: #0f172a;">${formatarMoeda(totalVenda)}</strong>
+              <strong class="text-mono" style="font-size: 13.5px; color: #0f172a;">${formatarMoeda(totalLiquido)}</strong>
             </div>
             <div>
               <span style="font-size: 10px; color: var(--text-gray-500); display: block;">Entrada (${valEntrada > 0 ? selFormaEntrada?.value : 'Sem Entrada'}):</span>
@@ -13896,7 +14134,7 @@
             </div>
             ${remanescente > 0 ? `
               <div>
-                <span style="font-size: 10px; color: var(--text-gray-500); display: block;">Saldo (${selParcSaldo?.value}x ${selFormaSaldo?.value}):</span>
+                <span style="font-size: 10px; color: var(--text-gray-500); display: block;">Saldo (${qtdParc}x ${formaSaldoTxt}):</span>
                 <strong class="text-mono" style="font-size: 13.5px; color: #b45309;">${formatarMoeda(remanescente)}</strong>
               </div>
             ` : ''}
@@ -13924,24 +14162,25 @@
     function sincronizarParcelasSaldoEditaveis(remanescente, qtdParc, formaSaldoTxt, motivoOrigem) {
       if (!boxParcelasDet) return;
 
-      // Recalcula parcelas padrão se mudou a quantidade de parcelas, mudou o saldo ou foi solicitado
-      const precisaRecriar = (motivoOrigem === 'parcSaldo' || motivoOrigem === 'formaSaldo' || parcelasSaldoEditaveis.length !== qtdParc || motivoOrigem === 'perc' || motivoOrigem === 'valor');
+      if (motivoOrigem === 'formaSaldo' && parcelasSaldoEditaveis.length === qtdParc) {
+        parcelasSaldoEditaveis.forEach(p => {
+          p.forma_pagamento = formaSaldoTxt;
+          p.formaPagamento = formaSaldoTxt;
+        });
+        renderizarGradeParcelasEditaveis(remanescente, formaSaldoTxt);
+        return;
+      }
+
+      // Recalcula parcelas padrão se mudou a quantidade de parcelas, mudou a entrada/saldo ou não havia linhas
+      const precisaRecriar = (motivoOrigem === 'parcSaldo' || parcelasSaldoEditaveis.length !== qtdParc || motivoOrigem === 'perc' || motivoOrigem === 'valor');
 
       if (precisaRecriar || parcelasSaldoEditaveis.length === 0) {
         parcelasSaldoEditaveis = [];
         const valBase = parseFloat((remanescente / qtdParc).toFixed(2));
-        const dataHoje = new Date();
-        const dataEntregaStr = dadosBase.dataPrevisaoEntrega || calcularDataFuturaDiasUteis(dadosBase.prazoPedidoDias || 15);
-        let dBase = new Date(dataEntregaStr + (dataEntregaStr.includes('T') ? '' : 'T12:00:00'));
-        if (isNaN(dBase.getTime())) dBase = new Date();
+        const hojeIso = obterDataHojeLocalIso();
 
         for (let i = 1; i <= qtdParc; i++) {
-          const dVenc = new Date(dBase.getTime());
-          if (qtdParc > 1) {
-            // Intervalos reais de 30 dias (30 / 60 / 90 / 120 dias)
-            dVenc.setDate(dVenc.getDate() + (30 * (i - 1)));
-          }
-          const dtIso = dVenc.toISOString().split('T')[0];
+          const dtIso = adicionarDiasIsoLocal(hojeIso, 30 * i);
           const valFinal = (i === qtdParc)
             ? parseFloat((remanescente - (valBase * (qtdParc - 1))).toFixed(2))
             : valBase;
@@ -13949,7 +14188,10 @@
           parcelasSaldoEditaveis.push({
             numero: i,
             valor: Math.max(0, valFinal),
-            dataVencimento: dtIso
+            vencimento: dtIso,
+            dataVencimento: dtIso,
+            forma_pagamento: formaSaldoTxt,
+            formaPagamento: formaSaldoTxt
           });
         }
       }
@@ -13960,15 +14202,28 @@
     function renderizarGradeParcelasEditaveis(remanescente, formaSaldoTxt) {
       if (!boxParcelasDet) return;
 
+      const opcoesFormaParcela = [
+        'Boleto Bancário',
+        'PIX',
+        'Cartão de Crédito',
+        'Transferência',
+        'Dinheiro',
+        'Cheque Pré-datado',
+        'Carnê / Duplicata'
+      ];
+
       const somaAtual = parcelasSaldoEditaveis.reduce((acc, p) => acc + (parseFloat(p.valor) || 0), 0);
       const dif = parseFloat((somaAtual - remanescente).toFixed(2));
       const bateu = Math.abs(dif) < 0.05;
 
       let htmlLinhas = '';
       parcelasSaldoEditaveis.forEach((p, idx) => {
+        const dtVencVal = (p.vencimento || p.dataVencimento || '').split('T')[0];
+        const formaAtualLinha = normalizarFormaPagamentoParcela(p.forma_pagamento || p.formaPagamento || formaSaldoTxt);
+        const listaOpt = opcoesFormaParcela.includes(formaAtualLinha) ? opcoesFormaParcela : [formaAtualLinha, ...opcoesFormaParcela];
         htmlLinhas += `
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 10px;">
-            <div style="display: flex; align-items: center; gap: 6px; min-width: 110px;">
+            <div style="display: flex; align-items: center; gap: 6px; min-width: 96px;">
               <span class="status-pill status-blue" style="font-size: 11px; font-weight: 800; padding: 2px 7px;">
                 ${p.numero}ª Parcela
               </span>
@@ -13978,21 +14233,51 @@
               <span style="font-size: 11px; font-weight: 700; color: #475569;">Valor:</span>
               <div style="display: flex; align-items: center; gap: 2px;">
                 <span style="font-size: 11.5px; font-weight: 800; color: #1e3a8a;">R$</span>
-                <input type="number" step="0.01" min="0" class="form-input text-mono inp-custom-parc-valor" data-idx="${idx}" value="${(parseFloat(p.valor) || 0).toFixed(2)}" style="width: 105px; font-weight: 800; font-size: 12.5px; text-align: right; padding: 4px 6px; height: auto;">
+                <input type="number" step="0.01" min="0" class="form-input text-mono inp-custom-parc-valor" data-idx="${idx}" value="${(parseFloat(p.valor) || 0).toFixed(2)}" style="width: 102px; font-weight: 800; font-size: 12.5px; text-align: right; padding: 4px 6px; height: auto;">
               </div>
             </div>
 
             <div style="display: flex; align-items: center; gap: 6px;">
               <span style="font-size: 11px; font-weight: 700; color: #475569;">Vencimento:</span>
-              <input type="date" class="form-input inp-custom-parc-data" data-idx="${idx}" value="${p.dataVencimento}" style="width: 135px; font-weight: 700; font-size: 11.5px; padding: 4px 6px; height: auto;">
+              <input type="date" class="form-input inp-custom-parc-data" data-idx="${idx}" value="${dtVencVal}" style="width: 135px; font-weight: 700; font-size: 11.5px; padding: 4px 6px; height: auto;">
             </div>
 
-            <div style="font-size: 10.5px; color: #64748b; font-weight: 600;">
-              ${formaSaldoTxt}
+            <div style="display: flex; align-items: center; gap: 5px;">
+              <span style="font-size: 11px; font-weight: 700; color: #475569;">Forma:</span>
+              <select class="form-select inp-custom-parc-forma" data-idx="${idx}" style="width: 155px; font-size: 11px; font-weight: 700; padding: 4px 6px; height: auto;">
+                ${listaOpt.map(op => `<option value="${op}" ${op === formaAtualLinha ? 'selected' : ''}>${op}</option>`).join('')}
+              </select>
             </div>
           </div>
         `;
       });
+
+      function renderizarStatusSomaHtml(soma, difVal) {
+        const ok = Math.abs(difVal) < 0.05;
+        return ok ? `
+          <span style="font-size: 11px; font-weight: 800; color: #15803d; background: #dcfce7; padding: 2px 8px; border-radius: 4px; border: 1px solid #86efac;">
+            ✓ Soma: ${formatarMoeda(soma)} (Bate com saldo)
+          </span>
+        ` : `
+          <span style="font-size: 11px; font-weight: 800; color: #b91c1c; background: #fee2e2; padding: 2px 8px; border-radius: 4px; border: 1px solid #fca5a5;">
+            ⚠️ Soma: ${formatarMoeda(soma)} • Dif: ${formatarMoeda(difVal)}
+          </span>
+          <button type="button" class="btn btn-secondary btn-xs" id="btnAjustarCentavosParcelas" style="margin-left: 4px; font-size: 10px; padding: 1px 6px; font-weight: 700; color: #0284c7;">
+            ⚡ Ajustar Diferença
+          </button>
+        `;
+      }
+
+      function vincularBotaoAjusteDiferenca() {
+        document.getElementById('btnAjustarCentavosParcelas')?.addEventListener('click', () => {
+          const ultIdx = parcelasSaldoEditaveis.length - 1;
+          if (ultIdx >= 0) {
+            const somaDemais = parcelasSaldoEditaveis.slice(0, ultIdx).reduce((acc, p) => acc + (parseFloat(p.valor) || 0), 0);
+            parcelasSaldoEditaveis[ultIdx].valor = Math.max(0, parseFloat((remanescente - somaDemais).toFixed(2)));
+            renderizarGradeParcelasEditaveis(remanescente, formaSaldoTxt);
+          }
+        });
+      }
 
       boxParcelasDet.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
@@ -14000,18 +14285,7 @@
             <span>📅 Vencimentos & Valores das Parcelas (Preenchidos & 100% Editáveis):</span>
           </div>
           <div id="statusSomaParcelasSaldo">
-            ${bateu ? `
-              <span style="font-size: 11px; font-weight: 800; color: #15803d; background: #dcfce7; padding: 2px 8px; border-radius: 4px; border: 1px solid #86efac;">
-                ✓ Soma: ${formatarMoeda(somaAtual)} (Bate com saldo)
-              </span>
-            ` : `
-              <span style="font-size: 11px; font-weight: 800; color: #b91c1c; background: #fee2e2; padding: 2px 8px; border-radius: 4px; border: 1px solid #fca5a5;">
-                ⚠️ Soma: ${formatarMoeda(somaAtual)} • Dif: ${formatarMoeda(dif)}
-              </span>
-              <button type="button" class="btn btn-secondary btn-xs" id="btnAjustarCentavosParcelas" style="margin-left: 4px; font-size: 10px; padding: 1px 6px; font-weight: 700; color: #0284c7;">
-                ⚡ Ajustar Diferença
-              </button>
-            `}
+            ${renderizarStatusSomaHtml(somaAtual, dif)}
           </div>
         </div>
 
@@ -14026,21 +14300,12 @@
           const idx = parseInt(e.target.getAttribute('data-idx'), 10);
           if (!isNaN(idx) && parcelasSaldoEditaveis[idx]) {
             parcelasSaldoEditaveis[idx].valor = parseFloat(e.target.value) || 0;
-            // Atualiza status da soma sem reconstruir os inputs
             const somaNova = parcelasSaldoEditaveis.reduce((acc, p) => acc + (parseFloat(p.valor) || 0), 0);
             const difNova = parseFloat((somaNova - remanescente).toFixed(2));
             const statusEl = document.getElementById('statusSomaParcelasSaldo');
             if (statusEl) {
-              const bateuNova = Math.abs(difNova) < 0.05;
-              statusEl.innerHTML = bateuNova ? `
-                <span style="font-size: 11px; font-weight: 800; color: #15803d; background: #dcfce7; padding: 2px 8px; border-radius: 4px; border: 1px solid #86efac;">
-                  ✓ Soma: ${formatarMoeda(somaNova)} (Bate com saldo)
-                </span>
-              ` : `
-                <span style="font-size: 11px; font-weight: 800; color: #b91c1c; background: #fee2e2; padding: 2px 8px; border-radius: 4px; border: 1px solid #fca5a5;">
-                  ⚠️ Soma: ${formatarMoeda(somaNova)} • Dif: ${formatarMoeda(difNova)}
-                </span>
-              `;
+              statusEl.innerHTML = renderizarStatusSomaHtml(somaNova, difNova);
+              vincularBotaoAjusteDiferenca();
             }
           }
         });
@@ -14050,19 +14315,23 @@
         inp.addEventListener('change', (e) => {
           const idx = parseInt(e.target.getAttribute('data-idx'), 10);
           if (!isNaN(idx) && parcelasSaldoEditaveis[idx]) {
+            parcelasSaldoEditaveis[idx].vencimento = e.target.value;
             parcelasSaldoEditaveis[idx].dataVencimento = e.target.value;
           }
         });
       });
 
-      document.getElementById('btnAjustarCentavosParcelas')?.addEventListener('click', () => {
-        const ultIdx = parcelasSaldoEditaveis.length - 1;
-        if (ultIdx >= 0) {
-          const somaDemais = parcelasSaldoEditaveis.slice(0, ultIdx).reduce((acc, p) => acc + (parseFloat(p.valor) || 0), 0);
-          parcelasSaldoEditaveis[ultIdx].valor = Math.max(0, parseFloat((remanescente - somaDemais).toFixed(2)));
-          renderizarGradeParcelasEditaveis(remanescente, formaSaldoTxt);
-        }
+      boxParcelasDet.querySelectorAll('.inp-custom-parc-forma').forEach(sel => {
+        sel.addEventListener('change', (e) => {
+          const idx = parseInt(e.target.getAttribute('data-idx'), 10);
+          if (!isNaN(idx) && parcelasSaldoEditaveis[idx]) {
+            parcelasSaldoEditaveis[idx].forma_pagamento = e.target.value;
+            parcelasSaldoEditaveis[idx].formaPagamento = e.target.value;
+          }
+        });
       });
+
+      vincularBotaoAjusteDiferenca();
     }
 
     // Botões para salvar taxa como padrão permanente
@@ -14096,12 +14365,33 @@
       recalcularSaldoAvanco('formaSaldo');
     });
 
-    selParcSaldo?.addEventListener('change', () => {
+    function aplicarQtdParcelasSaldo() {
+      const qtd = obterQtdParcelasSaldo();
       if (inpTaxaSaldo) {
-        const qtd = parseInt(selParcSaldo.value || 1, 10);
-        inpTaxaSaldo.value = obterTaxaPadraoPagamento(selFormaSaldo?.value || 'Cartão de Crédito', qtd).toFixed(2);
+        inpTaxaSaldo.value = obterTaxaPadraoPagamento(selFormaSaldo?.value || 'Boleto Bancário', qtd).toFixed(2);
       }
       recalcularSaldoAvanco('parcSaldo');
+    }
+
+    selParcSaldo?.addEventListener('input', aplicarQtdParcelasSaldo);
+    selParcSaldo?.addEventListener('change', () => {
+      const qtd = obterQtdParcelasSaldo();
+      if (selParcSaldo) selParcSaldo.value = qtd;
+      aplicarQtdParcelasSaldo();
+    });
+
+    document.getElementById('btnMenosParcelasSaldo')?.addEventListener('click', () => {
+      if (!selParcSaldo) return;
+      const atual = obterQtdParcelasSaldo();
+      selParcSaldo.value = Math.max(1, atual - 1);
+      aplicarQtdParcelasSaldo();
+    });
+
+    document.getElementById('btnMaisParcelasSaldo')?.addEventListener('click', () => {
+      if (!selParcSaldo) return;
+      const atual = obterQtdParcelasSaldo();
+      selParcSaldo.value = Math.min(24, atual + 1);
+      aplicarQtdParcelasSaldo();
     });
 
     document.querySelectorAll('.btn-quick-entrada').forEach(btn => {
@@ -14142,10 +14432,24 @@
       });
     }
 
-    if (pagPrev && Array.isArray(pagPrev.parcelas) && pagPrev.parcelas.length > 0) {
-      parcelasSaldoEditaveis = JSON.parse(JSON.stringify(pagPrev.parcelas));
+    const listaParcelasSalvas = (Array.isArray(dadosBase.parcelas_detalhadas) && dadosBase.parcelas_detalhadas.length > 0)
+      ? dadosBase.parcelas_detalhadas
+      : ((pagPrev && Array.isArray(pagPrev.parcelas) && pagPrev.parcelas.length > 0) ? pagPrev.parcelas : []);
+    if (listaParcelasSalvas.length > 0) {
+      parcelasSaldoEditaveis = listaParcelasSalvas.map((pc, idx) => {
+        const venc = String(pc.vencimento || pc.dataVencimento || '').split('T')[0];
+        const formaP = normalizarFormaPagamentoParcela(pc.forma_pagamento || pc.formaPagamento || formaSaldoInicial);
+        return {
+          numero: parseInt(pc.numero, 10) || (idx + 1),
+          valor: parseFloat(pc.valor) || 0,
+          vencimento: venc,
+          dataVencimento: venc,
+          forma_pagamento: formaP,
+          formaPagamento: formaP
+        };
+      });
     }
-    recalcularSaldoAvanco(pagPrev ? 'valor' : 'perc');
+    recalcularSaldoAvanco(parcelasSaldoEditaveis.length > 0 ? 'init' : 'perc');
 
     // Upload / Troca do Mockup Oficial em Alta Definição A4 (1200x1600 WebP) direto na entrada do pedido
     // Upload individual de mockup por modelo no avanço
@@ -14205,22 +14509,8 @@
       }
     });
 
-    // Botão Salvar Pedido Final com Validações Estritas (Sem Anexo Pesado de Artes no Banco)
-    document.getElementById('btnConfirmarSalvarPedidoFinal')?.addEventListener('click', () => {
-      // 1. Validação da Costureira
-      const costureiraId = document.getElementById('selCostureiraAvanco')?.value;
-      if (!costureiraId) {
-        mostrarToast('Por favor, cadastre ou selecione a Costureira / Facção que confeccionará o pedido.', 'red');
-        return;
-      }
-      const costureiraObj = (db.costureiras || []).find(c => c.id === costureiraId) || db.costureiras[0];
-      if (!costureiraObj) {
-        mostrarToast('Cadastre ao menos uma costureira no botão "+ Cadastrar Costureira".', 'red');
-        return;
-      }
-
-      // 2. Coleta das Especificações de Estamparia & Locais de Aplicação (Apenas Medidas e Metadados Leves)
-      let artesLista = [];
+    function coletarArtesTela2() {
+      const artesLista = [];
       const extrairDimensoesCm = (dimTexto, largPadrao = 10, altPadrao = 10) => {
         if (!dimTexto) return { larg: largPadrao, alt: altPadrao };
         const m = String(dimTexto).match(/([0-9]+[.,]?[0-9]*)\s*[xX*]\s*([0-9]+[.,]?[0-9]*)/);
@@ -14250,7 +14540,6 @@
             });
           }
         } else {
-          // Fallback (Peito, Costas, Ombro, Outro)
           const chkPeito = document.getElementById('chkArtePeito')?.checked;
           const chkCostas = document.getElementById('chkArteCostas')?.checked;
           const chkOmbro = document.getElementById('chkArteOmbro')?.checked;
@@ -14269,7 +14558,6 @@
               dataAnexo: new Date().toISOString()
             });
           }
-
           if (chkCostas) {
             const dim = document.getElementById('dimArteCostas')?.value || '28.0 x 12.0 cm';
             const dimsCm = extrairDimensoesCm(dim, 28, 12);
@@ -14283,7 +14571,6 @@
               dataAnexo: new Date().toISOString()
             });
           }
-
           if (chkOmbro) {
             const dim = document.getElementById('dimArteOmbro')?.value || '8.0 x 4.0 cm';
             const dimsCm = extrairDimensoesCm(dim, 8, 4);
@@ -14297,7 +14584,6 @@
               dataAnexo: new Date().toISOString()
             });
           }
-
           if (chkOutro) {
             const desc = document.getElementById('descArteOutro')?.value || 'Local Especial';
             artesLista.push({
@@ -14312,31 +14598,29 @@
           }
         }
       }
+      return artesLista;
+    }
 
-      // 3. Validação das Condições Comerciais, Entrada, Saldo e Taxas
+    function coletarPagamentoTela2(novoNum, isApenasOrcamento) {
       const valorSinalRecebido = parseFloat(document.getElementById('finValorSinalRecebido')?.value || 0);
-      const percEntrada = parseFloat(document.getElementById('finPercEntrada')?.value || 0);
-      const formaPagamentoEntrada = document.getElementById('finFormaPagamentoSinal')?.value || 'PIX';
-      const taxaEntradaPerc = parseFloat(document.getElementById('finTaxaEntradaPerc')?.value || 0);
-      const taxaEntradaValor = parseFloat(((valorSinalRecebido * taxaEntradaPerc) / 100).toFixed(2));
-      const sinalCompensado = valorSinalRecebido > 0 ? (document.getElementById('chkSinalCompensado')?.checked !== false) : false;
-
-      const formaPagamentoSaldo = document.getElementById('finFormaPagamentoSaldo')?.value || 'Cartão de Crédito';
-      const parcelasSaldoQtd = parseInt(document.getElementById('finParcelasSaldoQtd')?.value || 1, 10);
-      const taxaSaldoPerc = parseFloat(document.getElementById('finTaxaSaldoPerc')?.value || 0);
-
       if (isNaN(valorSinalRecebido) || valorSinalRecebido < 0) {
-        mostrarToast('Por favor, informe um valor de sinal válido.', 'red');
-        return;
+        mostrarToast('Por favor, informe um valor de entrada válido.', 'red');
+        return null;
       }
 
-      const clienteNomeFinal = dadosBase.cliente ? dadosBase.cliente.nomeFantasia : dadosBase.clienteNome;
-      const clienteTelFinal = dadosBase.cliente ? dadosBase.cliente.telefone : dadosBase.clienteTelefone;
-      const clienteIdFinal = dadosBase.cliente ? dadosBase.cliente.id : dadosBase.clienteId;
-      const prodNomeFinal = dadosBase.prod ? dadosBase.prod.nome : dadosBase.produtoNome;
-      const prodIdFinal = dadosBase.prod ? dadosBase.prod.id : dadosBase.produtoId;
-      const gradeFinal = dadosBase.grade;
-      const precoUnitFinal = dadosBase.precoVendaUnitario || dadosBase.precoUnitarioVenda;
+      const percEntrada = parseFloat(document.getElementById('finPercEntrada')?.value || 0);
+      const formaPagamentoEntrada = document.getElementById('finFormaPagamentoSinal')?.value || 'PIX';
+      const dataEntrada = (document.getElementById('finDataEntrada')?.value || obterDataHojeLocalIso()).split('T')[0];
+      const taxaEntradaPerc = parseFloat(document.getElementById('finTaxaEntradaPerc')?.value || 0);
+      const taxaEntradaValor = parseFloat(((valorSinalRecebido * taxaEntradaPerc) / 100).toFixed(2));
+      const sinalCompensado = (!isApenasOrcamento && valorSinalRecebido > 0)
+        ? (document.getElementById('chkSinalCompensado')?.checked !== false)
+        : false;
+
+      const formaPagamentoSaldo = normalizarFormaPagamentoParcela(document.getElementById('finFormaPagamentoSaldo')?.value || 'Boleto Bancário');
+      const parcelasSaldoQtd = obterQtdParcelasSaldo();
+      const taxaSaldoPerc = parseFloat(document.getElementById('finTaxaSaldoPerc')?.value || 0);
+
       const { descontoReais: valorDescontoFinal } = calcularDescontoAvanco();
       const totalVendaFinal = Math.max(0, totalVenda - valorDescontoFinal);
       const custoTotalFinal = dadosBase.custoTotal || dadosBase.custoTotalEstimado;
@@ -14346,53 +14630,69 @@
         : Math.max(0, (lucroBrutoBase || 0) - valorDescontoFinal);
       const margemFinal = totalVendaFinal > 0 ? ((lucroFinal / totalVendaFinal) * 100) : 0;
 
-      const maxNum = (db.pedidos || []).reduce((max, p) => Math.max(max, parseInt(p.numero, 10) || 0), 100);
-      const novoNum = dadosBase.numero || (maxNum >= 100 ? maxNum + 1 : 101);
-      const novoId = `PED-${novoNum}`;
-
-      const valorEfetivoPago = (sinalCompensado && valorSinalRecebido > 0) ? valorSinalRecebido : 0;
+      const valorEfetivoPago = (!isApenasOrcamento && sinalCompensado && valorSinalRecebido > 0) ? valorSinalRecebido : 0;
+      const saldoParaParcelas = isApenasOrcamento
+        ? Math.max(0, totalVendaFinal - valorSinalRecebido)
+        : Math.max(0, totalVendaFinal - valorEfetivoPago);
       const saldoRestante = Math.max(0, totalVendaFinal - valorEfetivoPago);
-      const isQuitadoNaEntrada = valorEfetivoPago >= totalVendaFinal;
+      const isQuitadoNaEntrada = !isApenasOrcamento && valorEfetivoPago >= totalVendaFinal;
 
-      const taxaSaldoValor = saldoRestante > 0 ? parseFloat(((saldoRestante * taxaSaldoPerc) / 100).toFixed(2)) : 0;
+      const taxaSaldoValor = saldoParaParcelas > 0 ? parseFloat(((saldoParaParcelas * taxaSaldoPerc) / 100).toFixed(2)) : 0;
       const taxaTotalOperadoraValor = parseFloat((taxaEntradaValor + taxaSaldoValor).toFixed(2));
       const valorLiquidoFabrica = parseFloat((totalVendaFinal - taxaTotalOperadoraValor).toFixed(2));
 
-      // Geração e consolidação das parcelas do saldo remanescente preenchidas/editadas pelo usuário
       const parcelasSaldo = [];
-      const dataBasePrevisao = dadosBase.dataPrevisaoEntrega || calcularDataFuturaDiasUteis(dadosBase.prazoPedidoDias || 15);
+      const parcelasDetalhadas = [];
+      const hojeIso = obterDataHojeLocalIso();
 
-      if (saldoRestante > 0) {
+      if (saldoParaParcelas > 0) {
         if (Array.isArray(parcelasSaldoEditaveis) && parcelasSaldoEditaveis.length > 0) {
           parcelasSaldoEditaveis.forEach((pc, idx) => {
+            const vencIso = String(pc.vencimento || pc.dataVencimento || adicionarDiasIsoLocal(hojeIso, 30 * (idx + 1))).split('T')[0];
+            const formaParc = normalizarFormaPagamentoParcela(pc.forma_pagamento || pc.formaPagamento || formaPagamentoSaldo);
+            const valParc = parseFloat((parseFloat(pc.valor) || 0).toFixed(2));
+            const numParc = idx + 1;
+            parcelasDetalhadas.push({
+              numero: numParc,
+              forma_pagamento: formaParc,
+              valor: valParc,
+              vencimento: vencIso
+            });
             parcelasSaldo.push({
-              id: `PARC-${novoNum}-${idx + 1}`,
-              numero: idx + 1,
+              id: `PARC-${novoNum}-${numParc}`,
+              numero: numParc,
               totalParcelas: parcelasSaldoEditaveis.length,
-              valor: parseFloat((parseFloat(pc.valor) || 0).toFixed(2)),
-              dataVencimento: pc.dataVencimento || dataBasePrevisao,
-              formaPagamento: formaPagamentoSaldo,
+              valor: valParc,
+              dataVencimento: vencIso,
+              vencimento: vencIso,
+              formaPagamento: formaParc,
+              forma_pagamento: formaParc,
               status: 'Pendente',
               dataPagamento: null
             });
           });
         } else {
-          // Fallback caso não haja edição direta no DOM
-          const valUnitParcela = parseFloat((saldoRestante / parcelasSaldoQtd).toFixed(2));
+          const valUnitParcela = parseFloat((saldoParaParcelas / parcelasSaldoQtd).toFixed(2));
           for (let i = 1; i <= parcelasSaldoQtd; i++) {
-            const d = new Date(dataBasePrevisao + (dataBasePrevisao.includes('T') ? '' : 'T12:00:00'));
-            if (parcelasSaldoQtd > 1) d.setDate(d.getDate() + (30 * (i - 1)));
-            const dtVenc = d.toISOString().split('T')[0];
+            const dtVenc = adicionarDiasIsoLocal(hojeIso, 30 * i);
             const valFinal = (i === parcelasSaldoQtd)
-              ? parseFloat((saldoRestante - (valUnitParcela * (parcelasSaldoQtd - 1))).toFixed(2))
+              ? parseFloat((saldoParaParcelas - (valUnitParcela * (parcelasSaldoQtd - 1))).toFixed(2))
               : valUnitParcela;
+            parcelasDetalhadas.push({
+              numero: i,
+              forma_pagamento: formaPagamentoSaldo,
+              valor: valFinal,
+              vencimento: dtVenc
+            });
             parcelasSaldo.push({
               id: `PARC-${novoNum}-${i}`,
               numero: i,
               totalParcelas: parcelasSaldoQtd,
               valor: valFinal,
               dataVencimento: dtVenc,
+              vencimento: dtVenc,
               formaPagamento: formaPagamentoSaldo,
+              forma_pagamento: formaPagamentoSaldo,
               status: 'Pendente',
               dataPagamento: null
             });
@@ -14400,25 +14700,250 @@
         }
       }
 
-      const corFinal = (dadosBase.corPrincipal || dadosBase.corTecido || 'Azul Marinho').trim();
-      const obsCoresFinal = (dadosBase.observacoesCoresDetalhes || '').trim();
+      const formasUnicasParcelas = Array.from(new Set(parcelasDetalhadas.map(pc => pc.forma_pagamento).filter(Boolean)));
+      const resumoFormasSaldo = formasUnicasParcelas.length > 0 ? formasUnicasParcelas.join(' / ') : formaPagamentoSaldo;
 
-      // Monta texto detalhado das condições comerciais (nunca diz "Quitado" se ainda não foi recebido)
       let condicaoComercialTexto = '';
       if (isQuitadoNaEntrada) {
         condicaoComercialTexto = `100% Pago à Vista (${formaPagamentoEntrada})`;
       } else if (valorSinalRecebido >= totalVendaFinal && !sinalCompensado) {
-        condicaoComercialTexto = `À Vista via ${formaPagamentoEntrada} (Aguardando Pagamento)`;
+        condicaoComercialTexto = `À Vista via ${formaPagamentoEntrada} (${isApenasOrcamento ? 'Proposta' : 'Aguardando Pagamento'})`;
       } else if (valorEfetivoPago > 0) {
-        condicaoComercialTexto = `Entrada ${formatarMoeda(valorEfetivoPago)} (${formaPagamentoEntrada}) + Saldo ${formatarMoeda(saldoRestante)} (${parcelasSaldoQtd}x ${formaPagamentoSaldo})`;
+        condicaoComercialTexto = `Entrada ${formatarMoeda(valorEfetivoPago)} (${formaPagamentoEntrada}) + Saldo ${formatarMoeda(saldoRestante)} (${parcelasDetalhadas.length || parcelasSaldoQtd}x ${resumoFormasSaldo})`;
       } else if (valorSinalRecebido > 0 && !sinalCompensado) {
         const saldoPrevisto = Math.max(0, totalVendaFinal - valorSinalRecebido);
-        condicaoComercialTexto = `Entrada ${formatarMoeda(valorSinalRecebido)} (${formaPagamentoEntrada} a pagar) + Saldo ${formatarMoeda(saldoPrevisto)} (${parcelasSaldoQtd}x ${formaPagamentoSaldo})`;
-      } else if (parcelasSaldoQtd === 1) {
-        condicaoComercialTexto = `Sem Entrada • ${formatarMoeda(saldoRestante)} via ${formaPagamentoSaldo} (na entrega / vencimento)`;
+        condicaoComercialTexto = `Entrada ${formatarMoeda(valorSinalRecebido)} (${formaPagamentoEntrada}) + Saldo ${formatarMoeda(saldoPrevisto)} (${parcelasDetalhadas.length || parcelasSaldoQtd}x ${resumoFormasSaldo})`;
+      } else if ((parcelasDetalhadas.length || parcelasSaldoQtd) === 1) {
+        condicaoComercialTexto = `Sem Entrada • ${formatarMoeda(saldoParaParcelas)} via ${resumoFormasSaldo}`;
       } else {
-        condicaoComercialTexto = `Sem Entrada • ${parcelasSaldoQtd}x via ${formaPagamentoSaldo} (${formatarMoeda(saldoRestante)})`;
+        condicaoComercialTexto = `Sem Entrada • ${parcelasDetalhadas.length || parcelasSaldoQtd}x via ${resumoFormasSaldo} (${formatarMoeda(saldoParaParcelas)})`;
       }
+
+      return {
+        valorSinalRecebido,
+        percEntrada,
+        formaPagamentoEntrada,
+        dataEntrada,
+        taxaEntradaPerc,
+        taxaEntradaValor,
+        sinalCompensado,
+        formaPagamentoSaldo,
+        parcelasSaldoQtd: parcelasDetalhadas.length || parcelasSaldoQtd,
+        taxaSaldoPerc,
+        taxaSaldoValor,
+        taxaTotalOperadoraValor,
+        valorLiquidoFabrica,
+        valorDescontoFinal,
+        totalVendaFinal,
+        lucroFinal,
+        margemFinal,
+        valorEfetivoPago,
+        saldoRestante,
+        saldoParaParcelas,
+        isQuitadoNaEntrada,
+        parcelasSaldo,
+        parcelasDetalhadas,
+        condicaoComercialTexto
+      };
+    }
+
+    // Botão Salvar Apenas Orçamento na Tela 2 (com condições de pagamento, sem gerar OS nem lançar no Financeiro)
+    document.getElementById('btnSalvarOrcamentoTela2')?.addEventListener('click', () => {
+      const maxNum = (db.pedidos || []).reduce((max, p) => Math.max(max, parseInt(p.numero, 10) || 0), 100);
+      const novoNum = dadosBase.numero || (maxNum >= 100 ? maxNum + 1 : 101);
+      const novoId = dadosBase.id || `ORC-${novoNum}`;
+
+      const pag = coletarPagamentoTela2(novoNum, true);
+      if (!pag) return;
+
+      const artesLista = coletarArtesTela2();
+      const clienteNomeFinal = dadosBase.cliente ? (dadosBase.cliente.nomeFantasia || dadosBase.cliente.nome || dadosBase.cliente.razaoSocial || 'Cliente') : (dadosBase.clienteNome || 'Cliente');
+      const clienteTelFinal = dadosBase.cliente ? dadosBase.cliente.telefone : (dadosBase.clienteTelefone || '');
+      const clienteIdFinal = dadosBase.cliente ? dadosBase.cliente.id : (dadosBase.clienteId || '');
+      const prodNomeFinal = dadosBase.prod ? dadosBase.prod.nome : dadosBase.produtoNome;
+      const prodIdFinal = dadosBase.prod ? dadosBase.prod.id : dadosBase.produtoId;
+      const corFinal = (dadosBase.corPrincipal || dadosBase.corTecido || 'A Definir').trim();
+      const obsCoresFinal = (dadosBase.observacoesCoresDetalhes || '').trim();
+
+      const idxExistente = db.pedidos.findIndex(p => p.id === dadosBase.id);
+      const pedidoExistente = idxExistente >= 0 ? db.pedidos[idxExistente] : null;
+      const basePreservada = Object.assign({}, pedidoExistente || {}, dadosBase || {});
+      delete basePreservada.prod;
+
+      const orcamentoSalvo = Object.assign({}, basePreservada, {
+        id: novoId,
+        numero: novoNum,
+        ultimaModificacaoMs: Date.now(),
+        tipoRegistro: 'Orcamento',
+        dataCriacao: basePreservada.dataCriacao || obterDataHojeLocalIso(),
+        clienteId: clienteIdFinal,
+        clienteNome: clienteNomeFinal,
+        clienteTelefone: clienteTelFinal,
+        vendedorId: dadosBase.vendedorId || basePreservada.vendedorId || null,
+        vendedorNome: dadosBase.vendedorNome || basePreservada.vendedorNome || null,
+        comissaoValor: dadosBase.comissaoValor || basePreservada.comissaoValor || 0,
+        comissaoTipo: dadosBase.comissaoTipo || basePreservada.comissaoTipo || 'sem_comissao',
+        comissaoTaxa: dadosBase.comissaoTaxa || basePreservada.comissaoTaxa || 0,
+        comissaoStatus: dadosBase.comissaoStatus || basePreservada.comissaoStatus || 'Pendente',
+        status: 'Orcamento',
+        etapaProducao: 'Em Negociação',
+        itens: (dadosBase.itens || []).map((item, idx) => {
+          const corItem = item.corTecido || item.corPrincipal || dadosBase.corPrincipal || dadosBase.corTecido || 'A Definir';
+          const mockItem = item.mockupUrl || (idx === 0 ? mockupDataUrl : '') || dadosBase.mockupUrl || '';
+          return Object.assign({}, item, {
+            corTecido: corItem,
+            corPrincipal: corItem,
+            mockupUrl: mockItem,
+            mockupUploadPersonalizado: !!item.mockupUploadPersonalizado
+          });
+        }),
+        produtoId: prodIdFinal,
+        produtoNome: prodNomeFinal,
+        corTecido: corFinal,
+        corPrincipal: corFinal,
+        observacoesCoresDetalhes: obsCoresFinal,
+        tecidoEspecificacao: dadosBase.prod ? dadosBase.prod.tipoMalhaPadrao : (basePreservada.tecidoEspecificacao || 'Padrão Têxtil'),
+        tipoPersonalizacao: artesLista.length > 0
+          ? artesLista.map(a => `${a.modeloNome ? `[${a.modeloNome.split(' ')[0]}] ` : ''}${a.local} (${a.tecnica})`).join(' + ')
+          : (dadosBase.tipoPersonalizacao || basePreservada.tipoPersonalizacao || 'Personalização Conforme Proposta'),
+        tipoPedidoModalidade: dadosBase.tipoPedidoModalidade || basePreservada.tipoPedidoModalidade || 'padrao',
+        jogadores: Array.isArray(dadosBase.jogadores) ? JSON.parse(JSON.stringify(dadosBase.jogadores)) : (Array.isArray(basePreservada.jogadores) ? JSON.parse(JSON.stringify(basePreservada.jogadores)) : []),
+        unidadeTecido: dadosBase.unidadeTecido || basePreservada.unidadeTecido || 'kg',
+        consumoTotalTecido: dadosBase.consumoTotalTecido || basePreservada.consumoTotalTecido || 0,
+        mockupUrl: mockupDataUrl,
+        artesAnexadas: artesLista,
+        grade: dadosBase.grade,
+        precoUnitarioVenda: dadosBase.precoVendaUnitario || dadosBase.precoUnitarioVenda,
+        valorBrutoVenda: totalVenda,
+        desconto: pag.valorDescontoFinal,
+        valorDesconto: pag.valorDescontoFinal,
+        tipoDesconto: document.getElementById('finTipoDesconto')?.value || basePreservada.tipoDesconto || 'valor',
+        valorDescontoInput: parseFloat(document.getElementById('finValorDesconto')?.value) || 0,
+        valorDescontoPerc: totalVenda > 0 ? ((pag.valorDescontoFinal / totalVenda) * 100) : 0,
+        valorTotalVenda: pag.totalVendaFinal,
+        custoTotalEstimado: dadosBase.custoTotal || dadosBase.custoTotalEstimado,
+        custoTecidoPorPeca: dadosBase.custoTecidoPorPeca,
+        consumoRealComPerda: dadosBase.consumoRealComPerda,
+        margemErroTecido: dadosBase.margemErroTecido,
+        lucroLiquidoEstimado: pag.lucroFinal,
+        lucroBrutoEstimado: dadosBase.lucroBruto || pag.lucroFinal,
+        margemLucroPercentual: pag.margemFinal,
+        condicaoPagamento: pag.condicaoComercialTexto,
+        sinalPago: false,
+        valorSinalPago: 0,
+        saldoPendente: pag.totalVendaFinal,
+        entrada_valor: pag.valorSinalRecebido,
+        entrada_forma: pag.formaPagamentoEntrada,
+        entrada_data: pag.dataEntrada,
+        parcelas_detalhadas: pag.parcelasDetalhadas,
+        taxaTotalOperadoraValor: pag.taxaTotalOperadoraValor,
+        valorLiquidoFabrica: pag.valorLiquidoFabrica,
+        pagamentoDetalhes: {
+          temEntrada: pag.valorSinalRecebido > 0,
+          valorEntrada: 0,
+          valorEntradaPrevisto: pag.valorSinalRecebido,
+          percEntrada: pag.percEntrada,
+          formaEntrada: pag.formaPagamentoEntrada,
+          dataEntrada: pag.dataEntrada,
+          taxaEntradaPerc: pag.taxaEntradaPerc,
+          taxaEntradaValor: pag.taxaEntradaValor,
+          sinalCompensado: false,
+          temSaldo: pag.saldoParaParcelas > 0,
+          valorSaldo: pag.saldoParaParcelas,
+          formaSaldo: pag.formaPagamentoSaldo,
+          parcelasQtd: pag.parcelasSaldoQtd,
+          taxaSaldoPerc: pag.taxaSaldoPerc,
+          taxaSaldoValor: pag.taxaSaldoValor,
+          taxaTotalOperadoraValor: pag.taxaTotalOperadoraValor,
+          valorLiquidoFabrica: pag.valorLiquidoFabrica,
+          parcelas: pag.parcelasSaldo
+        },
+        prazoPedidoDias: dadosBase.prazoPedidoDias || basePreservada.prazoPedidoDias || 15,
+        prazoInternoDias: dadosBase.prazoInternoDias || basePreservada.prazoInternoDias || 10,
+        dataPrevisaoEntrega: null,
+        dataMetaInterna: null,
+        dtfLarguraRolo: dadosBase.dtfLarguraRolo || basePreservada.dtfLarguraRolo || 58,
+        notaFiscalEmitida: false,
+        vendedorResponsavel: dadosBase.vendedorNome || pedidoExistente?.vendedorResponsavel || dadosBase.vendedorResponsavel || ''
+      });
+
+      if (idxExistente >= 0) {
+        db.pedidos[idxExistente] = orcamentoSalvo;
+      } else {
+        db.pedidos.unshift(orcamentoSalvo);
+      }
+
+      salvarEstado(true);
+      atualizarBadges();
+      fecharTodosModais();
+      renderizarPedidos();
+
+      mostrarToast(`Orçamento #${orcamentoSalvo.numero} salvo com condições de pagamento! Abrindo proposta comercial...`, 'green');
+      abrirModalPropostaComercial(orcamentoSalvo.id);
+    });
+
+    // Botão Salvar Pedido Final com Validações Estritas (Sem Anexo Pesado de Artes no Banco)
+    document.getElementById('btnConfirmarSalvarPedidoFinal')?.addEventListener('click', () => {
+      // 1. Validação da Costureira
+      const costureiraId = document.getElementById('selCostureiraAvanco')?.value;
+      if (!costureiraId) {
+        mostrarToast('Por favor, cadastre ou selecione a Costureira / Facção que confeccionará o pedido.', 'red');
+        return;
+      }
+      const costureiraObj = (db.costureiras || []).find(c => c.id === costureiraId) || db.costureiras[0];
+      if (!costureiraObj) {
+        mostrarToast('Cadastre ao menos uma costureira no botão "+ Cadastrar Costureira".', 'red');
+        return;
+      }
+
+      // 2. Coleta das Especificações de Estamparia & Locais de Aplicação
+      const artesLista = coletarArtesTela2();
+
+      // 3. Validação das Condições Comerciais, Entrada, Saldo e Taxas
+      const maxNum = (db.pedidos || []).reduce((max, p) => Math.max(max, parseInt(p.numero, 10) || 0), 100);
+      const novoNum = dadosBase.numero || (maxNum >= 100 ? maxNum + 1 : 101);
+      const novoId = `PED-${novoNum}`;
+
+      const pag = coletarPagamentoTela2(novoNum, false);
+      if (!pag) return;
+
+      const {
+        valorSinalRecebido,
+        percEntrada,
+        formaPagamentoEntrada,
+        dataEntrada,
+        taxaEntradaPerc,
+        taxaEntradaValor,
+        sinalCompensado,
+        formaPagamentoSaldo,
+        parcelasSaldoQtd,
+        taxaSaldoPerc,
+        taxaSaldoValor,
+        taxaTotalOperadoraValor,
+        valorLiquidoFabrica,
+        valorDescontoFinal,
+        totalVendaFinal,
+        lucroFinal,
+        margemFinal,
+        valorEfetivoPago,
+        saldoRestante,
+        isQuitadoNaEntrada,
+        parcelasSaldo,
+        parcelasDetalhadas,
+        condicaoComercialTexto
+      } = pag;
+
+      const clienteNomeFinal = dadosBase.cliente ? dadosBase.cliente.nomeFantasia : dadosBase.clienteNome;
+      const clienteTelFinal = dadosBase.cliente ? dadosBase.cliente.telefone : dadosBase.clienteTelefone;
+      const clienteIdFinal = dadosBase.cliente ? dadosBase.cliente.id : dadosBase.clienteId;
+      const prodNomeFinal = dadosBase.prod ? dadosBase.prod.nome : dadosBase.produtoNome;
+      const prodIdFinal = dadosBase.prod ? dadosBase.prod.id : dadosBase.produtoId;
+      const gradeFinal = dadosBase.grade;
+      const precoUnitFinal = dadosBase.precoVendaUnitario || dadosBase.precoUnitarioVenda;
+      const custoTotalFinal = dadosBase.custoTotal || dadosBase.custoTotalEstimado;
+
+      const corFinal = (dadosBase.corPrincipal || dadosBase.corTecido || 'Azul Marinho').trim();
+      const obsCoresFinal = (dadosBase.observacoesCoresDetalhes || '').trim();
 
       // Cria ou atualiza pedido oficial preservando todos os campos existentes (transporte, NF-e, envio, vendedor/comissão, quarentena, etc.)
       const idxExistente = db.pedidos.findIndex(p => p.id === dadosBase.id);
@@ -14431,7 +14956,7 @@
         numero: novoNum,
         ultimaModificacaoMs: Date.now(),
         tipoRegistro: "Pedido",
-        dataCriacao: basePreservada.dataCriacao || new Date().toISOString().split('T')[0],
+        dataCriacao: basePreservada.dataCriacao || obterDataHojeLocalIso(),
         clienteId: clienteIdFinal,
         clienteNome: clienteNomeFinal,
         clienteTelefone: clienteTelFinal,
@@ -14496,13 +15021,19 @@
         sinalPago: valorEfetivoPago > 0,
         valorSinalPago: valorEfetivoPago,
         saldoPendente: saldoRestante,
+        entrada_valor: valorSinalRecebido,
+        entrada_forma: formaPagamentoEntrada,
+        entrada_data: dataEntrada,
+        parcelas_detalhadas: parcelasDetalhadas,
         taxaTotalOperadoraValor: taxaTotalOperadoraValor,
         valorLiquidoFabrica: valorLiquidoFabrica,
         pagamentoDetalhes: {
           temEntrada: valorEfetivoPago > 0,
           valorEntrada: valorEfetivoPago,
+          valorEntradaPrevisto: valorSinalRecebido,
           percEntrada: percEntrada,
           formaEntrada: formaPagamentoEntrada,
+          dataEntrada: dataEntrada,
           taxaEntradaPerc: taxaEntradaPerc,
           taxaEntradaValor: taxaEntradaValor,
           sinalCompensado: sinalCompensado,
@@ -14520,7 +15051,7 @@
           ? dadosBase.historicoPagamentos
           : (valorEfetivoPago > 0 ? [{
             id: `PAG-${Math.floor(1000 + Math.random() * 9000)}`,
-            data: new Date().toISOString().split('T')[0],
+            data: dataEntrada || obterDataHojeLocalIso(),
             descricao: isQuitadoNaEntrada ? "Quitação Integral na Entrada" : `Entrada / Sinal Inicial (${percEntrada}%)`,
             formaPagamento: formaPagamentoEntrada,
             valor: valorEfetivoPago,
@@ -14920,31 +15451,10 @@
     const isOrcamento = p.tipoRegistro === 'Orcamento' || p.status === 'Orcamento' || p.status === 'Orçamento';
     const prazoDias = p.prazoPedidoDias || 15;
     const dataPrev = p.dataPrevisaoEntrega || calcularDataFuturaDiasUteis(prazoDias);
+    const dataPrevBr = formatarDataBr(dataPrev);
     const emp = (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterEmpresaConfig === 'function')
       ? window.ERP_CLOUD.obterEmpresaConfig()
       : (db.empresa || {});
-    const countdown = calcularContagemRegressivaPedido(p);
-
-    // Grade Consolidada Fiel aos Itens Configurados no Pedido
-    const gradeConsolidadaItensDoc = { total: 0 };
-    let somaPecasItensDoc = 0;
-    if (Array.isArray(p.itens) && p.itens.length > 0) {
-      p.itens.forEach(it => {
-        if (it && it.grade) {
-          Object.keys(it.grade).forEach(k => {
-            if (k === 'total') return;
-            const q = parseInt(it.grade[k], 10) || 0;
-            if (q > 0) {
-              gradeConsolidadaItensDoc[k] = (gradeConsolidadaItensDoc[k] || 0) + q;
-              somaPecasItensDoc += q;
-            }
-          });
-        }
-      });
-      gradeConsolidadaItensDoc.total = somaPecasItensDoc;
-    }
-    const gradeEfetivaDoc = (somaPecasItensDoc > 0) ? gradeConsolidadaItensDoc : (p.grade || { total: 0 });
-    const qtdTotalEfetivaDoc = (somaPecasItensDoc > 0) ? somaPecasItensDoc : (p.grade?.total || 0);
 
     return `
       <!-- Cabeçalho Empresarial -->
@@ -14991,22 +15501,7 @@
         <div style="text-align: right;">
           <span class="status-pill ${isOrcamento ? 'status-gray' : 'status-green'} text-mono" style="font-size: 10.5px; font-weight: 800;">${isOrcamento ? 'PROPOSTA COMERCIAL' : 'RESUMO OFICIAL DO PEDIDO'}</span>
           <div class="text-mono" style="font-weight: 800; font-size: 14px; margin-top: 4px;">Nº ${p.numero}</div>
-          <div style="font-size: 10.5px; color: #64748b;">Emissão: ${p.dataCriacao}</div>
-        </div>
-      </div>
-
-      <!-- Prazos do Pedido Prometidos ao Cliente -->
-      <div style="background: #f0f9ff; border: 1.5px solid #bae6fd; border-radius: 4px; padding: 8px 12px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
-        <div>
-          <span style="font-size: 10px; text-transform: uppercase; font-weight: 800; color: #0369a1; display: block;">Prazo Prometido de Produção & Entrega:</span>
-          <strong style="font-size: 13px; color: #1e40af;">📅 ${dataPrev} (${prazoDias} dias úteis)</strong>
-        </div>
-        <div style="text-align: center;">
-          ${countdown.badgeHtml}
-        </div>
-        <div style="text-align: right;">
-          <span style="font-size: 10px; text-transform: uppercase; font-weight: 700; color: #64748b; display: block;">Condição de Fornecimento:</span>
-          <strong style="font-size: 11.5px; color: #0f172a;">${p.condicaoPagamento || '50% Entrada + 50% na Retirada'}</strong>
+          <div style="font-size: 10.5px; color: #64748b;">Emissão: ${formatarDataBr(p.dataCriacao)}</div>
         </div>
       </div>
 
@@ -15126,21 +15621,6 @@
                     `;
           }).join('')}
                 </tbody>
-                <tfoot>
-                  <tr style="background: #f8fafc; font-weight: 800; border-top: 2px solid #cbd5e1;">
-                    <td colspan="4" style="padding: 8px 8px; text-align: right; font-size: 11px;">TOTAIS CONSOLIDADOS DO PEDIDO:</td>
-                    <td style="padding: 8px 8px; text-align: left;">
-                      ${formatarGradeSelecionadaHtml(gradeEfetivaDoc, 'badge-blue')}
-                    </td>
-                    <td style="padding: 8px 6px; text-align: center; color: #047857; background: #e2e8f0; font-size: 12px;" class="text-mono">
-                      ${qtdTotalEfetivaDoc} un
-                    </td>
-                    <td style="padding: 8px 8px; text-align: right;">-</td>
-                    <td style="padding: 8px 8px; text-align: right; color: #0f172a; font-size: 13px;" class="text-mono">
-                      ${formatarMoeda(p.valorTotalVenda)}
-                    </td>
-                  </tr>
-                </tfoot>
               </table>
             </div>
           `;
@@ -15303,14 +15783,79 @@
         </div>
       </div>
 
-      <!-- Condições Comerciais & Pagamento PIX -->
-      <div style="padding: 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px; font-size: 10.5px; color: #475569; line-height: 1.45;">
-        <strong style="color: #0f172a;">CONDIÇÕES GERAIS DE FORNECIMENTO:</strong><br>
-        • Pagamento: ${p.condicaoPagamento || emp.rodapeProposta || '50% de sinal na aprovação do pedido e 50% restante na retirada/entrega.'}<br>
-        • Chave PIX: <strong>${emp.chavePix || 'A combinar'}</strong>${emp.chavePix && emp.tipoChavePix ? ` (${emp.tipoChavePix})` : ''}<br>
-        • Prazo de Entrega: Prometido para <strong>${dataPrev}</strong> (${prazoDias} dias úteis após confirmação de sinal e artes).<br>
-        • Validade desta proposta: 15 dias corridos a partir da data de emissão.
+      <!-- Condições Gerais de Fornecimento & Tabela de Pagamento -->
+      ${(() => {
+        const parcelasLista = (Array.isArray(p.parcelas_detalhadas) && p.parcelas_detalhadas.length > 0)
+          ? p.parcelas_detalhadas
+          : ((p.pagamentoDetalhes && Array.isArray(p.pagamentoDetalhes.parcelas)) ? p.pagamentoDetalhes.parcelas : []);
+        const entVal = p.entrada_valor != null
+          ? Number(p.entrada_valor)
+          : Number(p.pagamentoDetalhes?.valorEntradaPrevisto ?? p.pagamentoDetalhes?.valorEntrada ?? p.valorSinalPago ?? 0);
+        const entForma = p.entrada_forma || p.pagamentoDetalhes?.formaEntrada || (entVal > 0 ? 'A combinar' : '');
+        const entData = p.entrada_data || p.pagamentoDetalhes?.dataEntrada || p.dataCriacao || '';
+
+        const linhasPagamento = [];
+        if (entVal > 0) {
+          linhasPagamento.push({
+            parc: 'Entrada',
+            forma: entForma || 'A combinar',
+            valor: entVal,
+            vencimento: formatarDataBr(entData)
+          });
+        }
+        parcelasLista.forEach((pc, idx) => {
+          linhasPagamento.push({
+            parc: String(pc.numero || (idx + 1)),
+            forma: pc.forma_pagamento || pc.formaPagamento || p.pagamentoDetalhes?.formaSaldo || 'A combinar',
+            valor: Number(pc.valor) || 0,
+            vencimento: formatarDataBr(pc.vencimento || pc.dataVencimento)
+          });
+        });
+
+        const formasSaldoUnicas = Array.from(new Set(parcelasLista.map(pc => pc.forma_pagamento || pc.formaPagamento || p.pagamentoDetalhes?.formaSaldo).filter(Boolean)));
+        let resumoFormaPagamento = '';
+        if (entVal > 0 && parcelasLista.length > 0) {
+          resumoFormaPagamento = `Entrada via ${entForma} + À prazo ${parcelasLista.length}x${formasSaldoUnicas.length ? ` (${formasSaldoUnicas.join(' / ')})` : ''}`;
+        } else if (entVal > 0 && parcelasLista.length === 0) {
+          resumoFormaPagamento = `À vista via ${entForma}`;
+        } else if (parcelasLista.length > 0) {
+          resumoFormaPagamento = `À prazo ${parcelasLista.length}x${formasSaldoUnicas.length ? ` no ${formasSaldoUnicas.join(' / ')}` : ''}`;
+        } else {
+          resumoFormaPagamento = p.condicaoPagamento || emp.rodapeProposta || '50% de sinal na aprovação do pedido e 50% restante na retirada/entrega.';
+        }
+
+        const formatarValorTabelaBrl = (v) => (Number(v) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+        return `
+      <div style="padding: 10px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 11px; color: #334155; line-height: 1.5;">
+        <strong style="color: #0f172a; font-size: 11px; text-transform: uppercase; display: block; margin-bottom: 4px;">CONDIÇÕES GERAIS DE FORNECIMENTO:</strong>
+        <div>• <strong>Prazo de Entrega:</strong> Prometido para <strong>${dataPrevBr}</strong> (${prazoDias} dias úteis após confirmação de sinal e artes).</div>
+        <div>• <strong>Forma de Pagamento:</strong> ${resumoFormaPagamento}</div>
+        ${linhasPagamento.length > 0 ? `
+          <table style="width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 11px; background: #ffffff; border: 1px solid #cbd5e1;">
+            <thead>
+              <tr style="background: #e2e8f0; color: #0f172a; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
+                <th style="padding: 5px 8px; border: 1px solid #cbd5e1; text-align: center; width: 16%;">Parc</th>
+                <th style="padding: 5px 8px; border: 1px solid #cbd5e1; text-align: left; width: 38%;">Forma</th>
+                <th style="padding: 5px 8px; border: 1px solid #cbd5e1; text-align: right; width: 24%;">Valor R$</th>
+                <th style="padding: 5px 8px; border: 1px solid #cbd5e1; text-align: center; width: 22%;">Vencimento</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${linhasPagamento.map((lp, lIdx) => `
+                <tr style="background: ${lIdx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
+                  <td style="padding: 5px 8px; border: 1px solid #cbd5e1; text-align: center; font-weight: 700; color: #0f172a;">${lp.parc}</td>
+                  <td style="padding: 5px 8px; border: 1px solid #cbd5e1; text-align: left; color: #334155;">${lp.forma}</td>
+                  <td style="padding: 5px 8px; border: 1px solid #cbd5e1; text-align: right; font-weight: 700; color: #0f172a;" class="text-mono">${formatarValorTabelaBrl(lp.valor)}</td>
+                  <td style="padding: 5px 8px; border: 1px solid #cbd5e1; text-align: center; font-weight: 600; color: #0f172a;" class="text-mono">${lp.vencimento}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        ` : ''}
       </div>
+        `;
+      })()}
     `;
   }
 
@@ -16189,32 +16734,6 @@
           </div>
         `;
       })() : ''}
-      <div style="background: #fffbeb; border: 2px solid #f59e0b; border-radius: 4px; padding: 10px 12px; margin-bottom: 12px;">
-        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; flex-wrap: wrap; gap: 6px;">
-          <strong style="color: #b45309; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.5px; display: flex; align-items: center; gap: 6px;">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a10 10 0 0 1 0 20v-20z"></path></svg>
-            ESPECIFICAÇÃO DE CORES & DETALHES DE CONFECÇÃO:
-          </strong>
-          <span style="font-size: 11px; background: #fef3c7; color: #92400e; padding: 2px 8px; border-radius: 3px; font-weight: 800; border: 1px solid #fde68a;">
-            COR PRINCIPAL: ${(corTec || 'A DEFINIR').toUpperCase()}
-          </span>
-        </div>
-        <div style="font-size: 11.5px; color: #78350f; line-height: 1.45;">
-          ${(obsCores) ? `
-            <div style="background: #ffffff; border: 1.5px solid #fde68a; border-radius: 3px; padding: 6px 10px; margin-top: 4px;">
-              <strong style="color: #b45309;">⚠️ ATENÇÃO CORTE / COSTURA / COMPRA DE MATERIAIS (DETALHES DE COR):</strong><br>
-              <span style="font-size: 12px; font-weight: 700; color: #0f172a;">${obsCores}</span>
-            </div>
-          ` : (temMultiplosModelos && !itAtivo && itensLista.some(it => it.observacoesCoresDetalhes)) ? `
-            <div style="background: #ffffff; border: 1.5px solid #fde68a; border-radius: 3px; padding: 6px 10px; margin-top: 4px;">
-              <strong style="color: #b45309;">⚠️ DETALHES POR MODELO:</strong><br>
-              ${itensLista.map((it, idx) => it.observacoesCoresDetalhes ? `<span style="font-size: 11.5px; display: block; margin-top: 2px;">• <strong>Mod ${idx + 1} (${it.produtoNome}):</strong> ${it.observacoesCoresDetalhes}</span>` : '').filter(Boolean).join('')}
-            </div>
-          ` : `
-            <span style="color: #64748b; font-style: italic;">Peça monocromática na cor informada acima. Sem recortes ou frisos contrastantes adicionais.</span>
-          `}
-        </div>
-      </div>
 
       <!-- Grade Oficial de Corte -->
       ${itAtivo ? `
@@ -16339,70 +16858,46 @@
         </div>
       ` : ''}
 
-      <!-- 1. Instruções para a Mesa de Corte -->
-      <div style="margin-bottom: 10px;">
-        <strong style="color: #0f172a; display: block; margin-bottom: 2px; font-size: 11.5px;">1. INSTRUÇÕES PARA A MESA DE CORTE:</strong>
-        <p style="color: #475569; font-size: 11px;">${os.instrucoesCorte || 'Corte conforme enfesto industrial padrão com tolerância de 2mm.'}</p>
-      </div>
-
-      <!-- 2. Especificações de Estamparia / DTF (Bobina & Locais de Aplicação) -->
-      ${(os.subOs && (os.setorDestino || '').toLowerCase().includes('costura') && (!os.artesAplicacao || os.artesAplicacao.length === 0)) ? '' : `
-      <div style="margin-bottom: 10px; background: #fafafa; border: 1px dashed #cbd5e1; padding: 8px 10px; border-radius: 4px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
-          <strong style="color: #0f172a; font-size: 11.5px;">2. ESPECIFICAÇÃO DE ESTAMPARIA & LOCAIS DE APLICAÇÃO:</strong>
-          <div style="display: flex; gap: 6px; align-items: center;">
-            <span class="status-pill status-gray" style="font-size: 10px;">
-              Bobina DTF: <strong>${larguraDTF} cm Útil</strong> ${larguraDTF == 28 ? '(Bobina Estreita 30cm/A3)' : '(Bobina Industrial 60cm)'}
-            </span>
-          </div>
-        </div>
-        <ul style="padding-left: 18px; color: #475569; font-size: 11px; margin-top: 4px;">
-          ${(os.artesAplicacao && os.artesAplicacao.length > 0) ? os.artesAplicacao.map((a) => `
-            <li style="margin-bottom: 4px;">
-              ${a.modeloNome ? `<strong>[${a.modeloNome.split(' ')[0]}]</strong> ` : ''}
-              <strong>${a.local}:</strong> ${a.dimensoes || a.dimensao || 'Padrão'} • Técnica: <strong>${a.tecnica || 'DTF / Bordado'}</strong>
-              ${a.quantidadePecas ? ` • Quantidade: <strong>${a.quantidadePecas} un</strong>` : ''}
-            </li>
-          `).join('') : `
-            <li>Personalização padrão conforme Mockup Oficial (3x4 e Folha A4) aprovado.</li>
-          `}
-        </ul>
-      </div>
-      `}
-
-      <!-- 3. Instruções do Setor / Costureira -->
+      <!-- Observações do Pedido (Exibição estritamente condicional) -->
       ${(() => {
-        const sLow = (os.setorDestino || os.etapaAtual || "").toLowerCase();
-        const isCost = sLow.includes("costura") || (!os.setorDestino && !os.subOs);
-        if (isCost) {
-          return `
-            <div style="margin-bottom: 12px;">
-              <strong style="color: #0f172a; display: block; margin-bottom: 2px; font-size: 11.5px;">3. INSTRUÇÕES PARA A COSTUREIRA / FACÇÃO:</strong>
-              <p style="color: #475569; font-size: 11px;">${os.instrucoesCostura || "Costura reforçada de ombro a ombro e pesponto duplo nas cavas e barras."}</p>
-            </div>
-          `;
-        }
+        const obsPedido = String(
+          pedido.observacoes ||
+          pedido.obs ||
+          os.observacoes ||
+          os.obs ||
+          obsCores ||
+          pedido.observacoesCoresDetalhes ||
+          ''
+        ).trim();
+        const obsPorModelo = (!obsPedido && temMultiplosModelos && !itAtivo)
+          ? itensLista
+              .map((it, idx) => {
+                const txt = String(it.observacoes || it.obs || it.observacoesCoresDetalhes || '').trim();
+                return txt ? `• <strong>Mod ${idx + 1} (${it.produtoNome}):</strong> ${txt}` : '';
+              })
+              .filter(Boolean)
+              .join('<br>')
+          : '';
+        const textoObsFinal = obsPedido || obsPorModelo;
+        if (!textoObsFinal) return '';
         return `
-          <div style="margin-bottom: 12px;">
-            <strong style="color: #0f172a; display: block; margin-bottom: 2px; font-size: 11.5px;">3. INSTRUÇÕES TÉCNICAS DO SETOR (${os.setorDestino || "PRODUÇÃO INTERNA"}):</strong>
-            <p style="color: #475569; font-size: 11px;">Ordem destinada ao setor de ${os.setorDestino || "produção interna"}. Seguir rigorosamente as medidas da grade, especificações técnicas e tolerância industrial de 2mm.</p>
+          <div style="background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 4px; padding: 10px 12px; margin-bottom: 12px;">
+            <strong style="color: #0f172a; font-size: 11.5px; text-transform: uppercase; display: block; margin-bottom: 4px;">
+              Observações do Pedido
+            </strong>
+            <div style="font-size: 11.5px; color: #1e293b; line-height: 1.45; white-space: pre-wrap;">${textoObsFinal}</div>
           </div>
         `;
       })()}
-      <!-- Assinaturas do Chão de Fábrica -->
-      <div style="display: flex; justify-content: space-between; margin-top: 20px; padding-top: 10px; border-top: 1px dashed #cbd5e1; font-size: 10px;">
-        <div style="text-align: center; width: 170px; border-top: 1px solid #000; padding-top: 3px;">
-          Cortador Responsável
-        </div>
-        <div style="text-align: center; width: 170px; border-top: 1px solid #000; padding-top: 3px;">
-          Estampador / DTF
-        </div>
-        <div style="text-align: center; width: 170px; border-top: 1px solid #000; padding-top: 3px;">
-          Costureira / Facção
+
+      <!-- Assinatura do Chão de Fábrica -->
+      <div style="display: flex; justify-content: center; margin-top: 24px; padding-top: 10px; border-top: 1px dashed #cbd5e1; font-size: 10px;">
+        <div style="text-align: center; width: 220px; border-top: 1px solid #000; padding-top: 3px;">
+          Responsável
         </div>
       </div>
       <div style="font-size: 9.5px; color: #64748b; margin-top: 10px; text-align: center;">
-        ${emp.rodapeFicha || 'Ordem de Produção Oficial. Tolerância de corte de 2mm. Em caso de dúvidas, contate o encarregado.'}
+        ${emp.rodapeFicha || 'Ordem de Produção Oficial. Tolerância industrial de 2mm.'}
       </div>
 
       <!-- CANHOTO DESTACÁVEL DE CONTROLE DA FÁBRICA / SETOR -->
@@ -32865,11 +33360,35 @@
       }
     }
 
-    const msgResumoOficial = `Olá, *${pedido.clienteNome}*! Tudo bem?\n\nAqui é da equipe da *${db.empresa?.nomeFantasia || 'Texfy'}*.\n\nPassando para enviar o *Resumo Oficial do seu Pedido #${pedido.numero}*:\n\n📦 *Produto:* ${pedido.produtoNome} (${pedido.grade?.total || 0} peças)${descCor}${descDetalhes}${gradeResumoStr}\n💰 *Valor Total:* ${formatarMoeda(pedido.valorTotalVenda)}\n${pedido.valorSinalPago > 0 ? `💵 *Entrada/Sinal Pago:* ${formatarMoeda(pedido.valorSinalPago)}\n` : ''}${pedido.saldoPendente > 0 ? `💳 *Saldo Restante na Retirada:* ${formatarMoeda(pedido.saldoPendente)}\n` : '✅ *Status Financeiro:* Quitado\n'}📅 *Previsão de Entrega:* ${pedido.dataPrevisaoEntrega}\n\nSeu pedido está em produção com total qualidade e carinho! Qualquer dúvida estamos à disposição.`;
+    const dataEntregaWpp = formatarDataBr(pedido.dataPrevisaoEntrega || calcularDataFuturaDiasUteis(pedido.prazoPedidoDias || 15));
+    const parcelasWpp = (Array.isArray(pedido.parcelas_detalhadas) && pedido.parcelas_detalhadas.length > 0)
+      ? pedido.parcelas_detalhadas
+      : ((pedido.pagamentoDetalhes && Array.isArray(pedido.pagamentoDetalhes.parcelas)) ? pedido.pagamentoDetalhes.parcelas : []);
+    const entValWpp = pedido.entrada_valor != null
+      ? Number(pedido.entrada_valor)
+      : Number(pedido.pagamentoDetalhes?.valorEntradaPrevisto ?? pedido.pagamentoDetalhes?.valorEntrada ?? pedido.valorSinalPago ?? 0);
+    const entFormaWpp = pedido.entrada_forma || pedido.pagamentoDetalhes?.formaEntrada || (entValWpp > 0 ? 'A combinar' : '');
+    const entDataWpp = formatarDataBr(pedido.entrada_data || pedido.pagamentoDetalhes?.dataEntrada || pedido.dataCriacao);
 
-    const msgAtualizacaoEtapa = `Olá, *${pedido.clienteNome}*!\n\nAqui é da equipe da *${db.empresa?.nomeFantasia || 'Texfy'}*.\n\nInformamos que seu pedido *#${pedido.numero}* (${pedido.grade?.total || 0} peças de ${pedido.produtoNome}) acabou de avançar para a etapa de: *${(pedido.etapaProducao || pedido.status).toUpperCase()}*.${descCor}${descDetalhes}\n\n📅 *Previsão de Entrega:* ${pedido.dataPrevisaoEntrega}\n💳 *Saldo Pendente na Retirada:* ${formatarMoeda(pedido.saldoPendente)}\n\nEstamos acompanhando cada detalhe da produção do seu uniforme!`;
+    const linhasPagWpp = [];
+    if (entValWpp > 0) {
+      linhasPagWpp.push(`• Entrada: ${formatarMoeda(entValWpp)} (${entFormaWpp}${entDataWpp !== '-' ? ` - ${entDataWpp}` : ''})`);
+    }
+    parcelasWpp.forEach((pc, idx) => {
+      const fParc = pc.forma_pagamento || pc.formaPagamento || pedido.pagamentoDetalhes?.formaSaldo || 'A combinar';
+      const vParc = formatarDataBr(pc.vencimento || pc.dataVencimento);
+      linhasPagWpp.push(`• ${pc.numero || (idx + 1)}ª Parc: ${formatarMoeda(pc.valor)} (${fParc}${vParc !== '-' ? ` - Venc: ${vParc}` : ''})`);
+    });
 
-    const msgOrcamento = `Olá, *${pedido.clienteNome}*!\n\nAqui é da equipe da *${db.empresa?.nomeFantasia || 'Texfy'}*.\n\nSegue a *Proposta Comercial / Orçamento #${pedido.numero}*:\n\n📦 *Produto:* ${pedido.produtoNome} (${pedido.grade?.total || 0} peças)${descCor}${gradeResumoStr}\n💰 *Valor Total Proposto:* ${formatarMoeda(pedido.valorTotalVenda)}\n📅 *Prazo Estimado:* ${pedido.prazoPedidoDias || 15} dias úteis (${pedido.dataPrevisaoEntrega})\n\nFicamos no aguardo de sua aprovação para iniciarmos a confecção!`;
+    const blocoPagamentoWpp = linhasPagWpp.length > 0
+      ? `\n💳 *Condições de Pagamento:*\n${linhasPagWpp.join('\n')}`
+      : (pedido.condicaoPagamento ? `\n💳 *Pagamento:* ${pedido.condicaoPagamento}` : '');
+
+    const msgResumoOficial = `Olá, *${pedido.clienteNome}*! Tudo bem?\n\nAqui é da equipe da *${db.empresa?.nomeFantasia || 'Texfy'}*.\n\nPassando para enviar o *Resumo Oficial do seu Pedido #${pedido.numero}*:\n\n📦 *Produto:* ${pedido.produtoNome} (${pedido.grade?.total || 0} peças)${descCor}${descDetalhes}${gradeResumoStr}\n💰 *Valor Total:* ${formatarMoeda(pedido.valorTotalVenda)}\n${pedido.valorSinalPago > 0 ? `💵 *Entrada/Sinal Pago:* ${formatarMoeda(pedido.valorSinalPago)}\n` : ''}${pedido.saldoPendente > 0 ? `💳 *Saldo Restante:* ${formatarMoeda(pedido.saldoPendente)}\n` : '✅ *Status Financeiro:* Quitado\n'}${blocoPagamentoWpp ? `${blocoPagamentoWpp}\n` : ''}📅 *Previsão de Entrega:* ${dataEntregaWpp}\n\nSeu pedido está em produção com total qualidade e carinho! Qualquer dúvida estamos à disposição.`;
+
+    const msgAtualizacaoEtapa = `Olá, *${pedido.clienteNome}*!\n\nAqui é da equipe da *${db.empresa?.nomeFantasia || 'Texfy'}*.\n\nInformamos que seu pedido *#${pedido.numero}* (${pedido.grade?.total || 0} peças de ${pedido.produtoNome}) acabou de avançar para a etapa de: *${(pedido.etapaProducao || pedido.status).toUpperCase()}*.${descCor}${descDetalhes}\n\n📅 *Previsão de Entrega:* ${dataEntregaWpp}\n💳 *Saldo Pendente:* ${formatarMoeda(pedido.saldoPendente)}\n\nEstamos acompanhando cada detalhe da produção do seu uniforme!`;
+
+    const msgOrcamento = `Olá, *${pedido.clienteNome}*!\n\nAqui é da equipe da *${db.empresa?.nomeFantasia || 'Texfy'}*.\n\nSegue a *Proposta Comercial / Orçamento #${pedido.numero}*:\n\n📦 *Produto:* ${pedido.produtoNome} (${pedido.grade?.total || 0} peças)${descCor}${gradeResumoStr}\n💰 *Valor Total Proposto:* ${formatarMoeda(pedido.valorTotalVenda)}${blocoPagamentoWpp}\n📅 *Prazo Estimado:* ${pedido.prazoPedidoDias || 15} dias úteis (${dataEntregaWpp})\n\nFicamos no aguardo de sua aprovação para iniciarmos a confecção!`;
 
     let msgInicial = msgResumoOficial;
     if (modoPreferido === 'etapa') {

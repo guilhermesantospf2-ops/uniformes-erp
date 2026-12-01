@@ -681,6 +681,43 @@ body {
 
 .erp-table-pedidos {
   min-width: 1440px;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.erp-table-pedidos th:first-child,
+.erp-table-pedidos td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 10;
+  border-right: 1px solid var(--border-subtle);
+  box-shadow: 2px 0 5px rgba(0, 0, 0, 0.06);
+}
+
+.erp-table-pedidos thead th:first-child {
+  background-color: #f8fafc;
+  z-index: 12;
+}
+
+.erp-table-pedidos tbody tr td:first-child {
+  background-color: #ffffff;
+}
+
+.erp-table-pedidos tbody tr:nth-child(even) td:first-child {
+  background-color: #ffffff;
+}
+
+.erp-table-pedidos tbody tr.row-pedido-cancelado td:first-child {
+  background-color: #fff1f2;
+}
+
+.erp-table-pedidos tbody tr:hover td:first-child {
+  background-color: var(--bg-subtle);
+  z-index: 11;
+}
+
+.erp-table-pedidos tbody tr.row-pedido-cancelado:hover td:first-child {
+  background-color: #ffe4e6;
 }
 
 .erp-table th {
@@ -1316,9 +1353,13 @@ button.status-pill:hover {
 .kanban-board {
   display: flex;
   gap: 16px;
+  height: calc(100vh - 190px);
+  min-height: 360px;
   overflow-x: auto;
-  padding-bottom: 16px;
+  overflow-y: hidden;
+  padding-bottom: 12px;
   min-width: 100%;
+  align-items: stretch;
   scrollbar-width: auto;
   scrollbar-color: #475569 #e2e8f0;
 }
@@ -1350,7 +1391,30 @@ button.status-pill:hover {
   flex-direction: column;
   min-width: 280px;
   width: 280px;
+  height: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
   flex-shrink: 0;
+  scrollbar-width: thin;
+  scrollbar-color: #94a3b8 #f1f5f9;
+}
+
+.kanban-col::-webkit-scrollbar {
+  width: 6px;
+}
+
+.kanban-col::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.kanban-col::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 99px;
+}
+
+.kanban-col::-webkit-scrollbar-thumb:hover {
+  background: #475569;
 }
 
 .kanban-col-header {
@@ -1364,6 +1428,10 @@ button.status-pill:hover {
   align-items: center;
   background-color: #ffffff;
   border-radius: var(--radius-md) var(--radius-md) 0 0;
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  flex-shrink: 0;
 }
 
 .kanban-col-count {
@@ -1382,7 +1450,7 @@ button.status-pill:hover {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  min-height: 350px;
+  flex: 1 0 auto;
 }
 
 .kanban-card {
@@ -3371,8 +3439,8 @@ input[type="number"] {
 
 
 /* Aproveitamento dos espacos laterais nas tags de tamanhos na tabela de pedidos */
-.erp-table-pedidos td:nth-child(5),
-.erp-table-pedidos th:nth-child(5),
+.erp-table-pedidos td:nth-child(4),
+.erp-table-pedidos th:nth-child(4),
 .erp-table-pedidos .col-grade-tamanhos-pedidos {
   white-space: normal !important;
   min-width: 190px !important;
@@ -3397,8 +3465,8 @@ input[type="number"] {
   border-color: #94a3b8 !important;
   color: #0f172a !important;
 }
-.erp-table-pedidos td:nth-child(6),
-.erp-table-pedidos td:nth-child(7) {
+.erp-table-pedidos td:nth-child(5),
+.erp-table-pedidos td:nth-child(6) {
   white-space: nowrap !important;
   text-align: right !important;
 }
