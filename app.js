@@ -5138,8 +5138,13 @@
     if (!el) return;
 
     const estaVisivel = el.style.display !== 'none';
+    const trAtual = td ? td.closest('tr') : null;
+    const tabelaAtual = td ? td.closest('table') : null;
+
     if (estaVisivel) {
       el.style.display = 'none';
+      el.classList.remove('drop-up');
+      if (trAtual) trAtual.classList.remove('acoes-dropdown-aberto');
       if (btnEl) {
         btnEl.innerHTML = '<span>⚡</span> <span>Ações ▾</span>';
         btnEl.style.background = '#ffffff';
@@ -5148,13 +5153,42 @@
         btnEl.setAttribute('title', 'Clique para ver todas as opções e ações deste pedido');
       }
     } else {
+      if (tabelaAtual && !tabelaAtual.classList.contains('acoes-todas-expandidas')) {
+        tabelaAtual.querySelectorAll('.acoes-detalhes-tabela-collapse').forEach(outroEl => {
+          if (outroEl === el) return;
+          outroEl.style.display = 'none';
+          outroEl.classList.remove('drop-up');
+          const outroTr = outroEl.closest('tr');
+          if (outroTr) outroTr.classList.remove('acoes-dropdown-aberto');
+          const outroBtn = outroEl.closest('.col-acoes-pedidos')?.querySelector('.btn-toggle-acoes-tabela');
+          if (outroBtn) {
+            outroBtn.innerHTML = '<span>⚡</span> <span>Ações ▾</span>';
+            outroBtn.style.background = '#ffffff';
+            outroBtn.style.color = '#1e293b';
+            outroBtn.style.borderColor = '#cbd5e1';
+            outroBtn.setAttribute('title', 'Clique para ver todas as opções e ações deste pedido');
+          }
+        });
+      }
+
+      el.classList.remove('drop-up');
       el.style.display = 'block';
+      if (trAtual) trAtual.classList.add('acoes-dropdown-aberto');
       if (btnEl) {
         btnEl.innerHTML = '<span>🔼</span> <span>Ocultar</span>';
         btnEl.style.background = '#f1f5f9';
         btnEl.style.color = '#475569';
         btnEl.style.borderColor = '#cbd5e1';
         btnEl.setAttribute('title', 'Clique para recolher as opções de ações');
+      }
+
+      const wrapper = td ? td.closest('.table-wrapper') : null;
+      const rectEl = el.getBoundingClientRect();
+      const limiteInferior = wrapper
+        ? Math.min(wrapper.getBoundingClientRect().bottom, window.innerHeight)
+        : window.innerHeight;
+      if (rectEl.bottom > limiteInferior - 6) {
+        el.classList.add('drop-up');
       }
     }
   }
@@ -5163,9 +5197,14 @@
     const todosCollapses = document.querySelectorAll('.acoes-detalhes-tabela-collapse');
     if (!todosCollapses.length) return;
     const algumOculto = Array.from(todosCollapses).some(el => el.style.display === 'none');
+    const tabela = document.querySelector('.erp-table-pedidos');
+    if (tabela) tabela.classList.toggle('acoes-todas-expandidas', algumOculto);
 
     todosCollapses.forEach(el => {
       el.style.display = algumOculto ? 'block' : 'none';
+      el.classList.remove('drop-up');
+      const tr = el.closest('tr');
+      if (tr) tr.classList.toggle('acoes-dropdown-aberto', algumOculto);
     });
 
     document.querySelectorAll('.btn-toggle-acoes-tabela').forEach(btn => {
@@ -5698,7 +5737,7 @@
                     `}
                   </td>
                   <td class="col-acoes-pedidos" style="vertical-align: middle;">
-                    <div style="display: flex; align-items: center; gap: 6px;">
+                    <div class="acoes-dropdown-wrapper">
                       <button type="button" 
                               class="btn btn-secondary btn-sm btn-toggle-acoes-tabela" 
                               data-pedido-id="${p.id}"
@@ -5707,11 +5746,10 @@
                               title="Clique para ver todas as opções e ações deste pedido">
                         <span>⚡</span> <span>Ações ▾</span>
                       </button>
-                    </div>
 
-                    <!-- Detalhamento de Ações (Oculto por padrão, expande ao clicar) -->
-                    <div id="acoesDetalhesTabela_${p.id}" class="acoes-detalhes-tabela-collapse" style="display: none; margin-top: 6px; padding-top: 6px; border-top: 1px dashed #cbd5e1;">
-                      <div style="display: flex; gap: 5px; flex-wrap: wrap; max-width: 260px;">
+                      <!-- Detalhamento de Ações (Oculto por padrão, abre alinhado à direita dentro da tela) -->
+                      <div id="acoesDetalhesTabela_${p.id}" class="acoes-detalhes-tabela-collapse" style="display: none;">
+                        <div style="display: flex; gap: 5px; flex-wrap: wrap; max-width: 260px;">
                         <button class="btn btn-secondary btn-sm btn-disparar-wpp" data-id="${p.id}" title="Enviar Notificação pelo WhatsApp">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
                         WPP
@@ -5767,6 +5805,7 @@
                           Cancelar
                         </button>
                       `}
+                        </div>
                       </div>
                     </div>
                   </td>

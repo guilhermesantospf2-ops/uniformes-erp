@@ -73,8 +73,9 @@ body.modal-aberto .content-area {
 html {
   zoom: 1.25;
   -webkit-text-size-adjust: 100%;
-  overflow-x: auto;
+  overflow-x: hidden;
   overflow-y: scroll;
+  max-width: 100%;
 }
 
 *, *::before, *::after {
@@ -126,8 +127,8 @@ body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow-x: auto;
-  min-width: 100%;
+  overflow-x: hidden;
+  max-width: 100%;
   width: 100%;
   margin: 0;
   padding: 0;
@@ -137,8 +138,9 @@ body {
 .erp-container {
   display: flex;
   min-height: 100vh;
-  min-width: 100%;
+  max-width: 100%;
   width: 100%;
+  overflow-x: hidden;
   position: relative;
 }
 
@@ -332,11 +334,13 @@ body {
   margin-left: var(--sidebar-width);
   flex: 1 1 auto;
   min-width: 0;
+  width: calc(100% - var(--sidebar-width));
+  max-width: calc(100% - var(--sidebar-width));
   display: flex;
   flex-direction: column;
   min-height: 100vh;
   background-color: var(--bg-app);
-  overflow-x: auto;
+  overflow-x: hidden;
   position: relative;
   transition: margin-left 0.26s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -451,6 +455,16 @@ body {
   padding: 24px;
   flex: 1;
   min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+#pedidosContainerVisualizacao {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
 }
 
 /* Grades e Containers Flexíveis */
@@ -2982,6 +2996,7 @@ body.sidebar-collapsed .erp-sidebar {
 body.sidebar-collapsed .erp-main {
   margin-left: 0 !important;
   width: 100% !important;
+  max-width: 100% !important;
 }
 
 body.sidebar-collapsed .erp-floating-scrollbar {
@@ -3452,9 +3467,64 @@ input[type="number"] {
   border-color: #93c5fd !important;
   color: #1e3a8a !important;
 }
-.grade-detalhes-tabela-collapse,
-.acoes-detalhes-tabela-collapse {
+.grade-detalhes-tabela-collapse {
   animation: fadeInTabelaCollapse 0.18s ease-in-out;
+}
+.col-acoes-pedidos {
+  position: relative;
+  text-align: right;
+  overflow: visible !important;
+}
+
+.acoes-dropdown-wrapper {
+  position: relative;
+  display: inline-flex;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.acoes-detalhes-tabela-collapse {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  left: auto;
+  z-index: 60;
+  min-width: 245px;
+  max-width: 280px;
+  background: #ffffff;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 8px;
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.2), 0 4px 10px -2px rgba(15, 23, 42, 0.1);
+  text-align: left;
+  white-space: normal;
+  animation: fadeInTabelaCollapse 0.18s ease-in-out;
+}
+
+.acoes-detalhes-tabela-collapse.drop-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.erp-table-pedidos tbody tr.acoes-dropdown-aberto td.col-acoes-pedidos {
+  z-index: 55;
+}
+
+.erp-table-pedidos.acoes-todas-expandidas .acoes-dropdown-wrapper {
+  display: block;
+  text-align: left;
+}
+
+.erp-table-pedidos.acoes-todas-expandidas .acoes-detalhes-tabela-collapse {
+  position: static;
+  margin-top: 6px;
+  padding: 6px 0 0 0;
+  border: none;
+  border-top: 1px dashed #cbd5e1;
+  border-radius: 0;
+  box-shadow: none;
+  min-width: 0;
+  max-width: 260px;
 }
 @keyframes fadeInTabelaCollapse {
   from { opacity: 0; transform: translateY(-4px); }
