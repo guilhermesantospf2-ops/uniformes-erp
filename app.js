@@ -1297,7 +1297,7 @@
   }
 
   // Estado da Aplicação
-  const STORAGE_KEY_FILTROS_PEDIDOS = 'texfy_filtros_pedidos_v1';
+  const STORAGE_KEY_FILTROS_PEDIDOS = 'texfy_filtros_pedidos_v2';
   let estadoFiltrosPedidos = (() => {
     try {
       const raw = sessionStorage.getItem(STORAGE_KEY_FILTROS_PEDIDOS);
@@ -1306,7 +1306,7 @@
         if (parsed && typeof parsed === 'object') {
           return {
             busca: String(parsed.busca || ''),
-            status: String(parsed.status || 'TODOS'),
+            status: String(parsed.status || 'ATIVOS'),
             ordem: parsed.ordem === 'asc' ? 'asc' : 'desc',
             visualizacao: parsed.visualizacao === 'kanban' ? 'kanban' : 'tabela',
             scrollWindowY: Number(parsed.scrollWindowY) || 0,
@@ -1320,7 +1320,7 @@
     } catch (e) { }
     return {
       busca: '',
-      status: 'TODOS',
+      status: 'ATIVOS',
       ordem: 'desc',
       visualizacao: 'tabela',
       scrollWindowY: 0,
@@ -1342,7 +1342,7 @@
     const statusEl = document.getElementById('filtroPedidoStatus');
     const ordemEl = document.getElementById('filtroPedidoOrdem');
     if (buscaEl) estadoFiltrosPedidos.busca = buscaEl.value || '';
-    if (statusEl) estadoFiltrosPedidos.status = statusEl.value || 'TODOS';
+    if (statusEl) estadoFiltrosPedidos.status = statusEl.value || 'ATIVOS';
     if (ordemEl) estadoFiltrosPedidos.ordem = ordemEl.value === 'asc' ? 'asc' : 'desc';
     estadoFiltrosPedidos.visualizacao = visualizacaoPedidos;
     estadoFiltrosPedidos.ordem = ordenacaoPedidos;
@@ -1393,6 +1393,7 @@
   let ordenacaoPedidos = estadoFiltrosPedidos.ordem; // 'desc' (mais recentes primeiro) ou 'asc' (mais antigos primeiro)
   let filtroOSStatus = 'ATIVOS'; // 'ATIVOS' (pré-selecionado padrão), 'CANCELADOS', 'TODOS'
   let filtroOSBusca = '';
+  let osMostrarColunaProdutoTextil = false;
   let visualizacaoEstoque = 'saldos'; // 'saldos' ou 'historico'
   let filtroBuscaEstoque = '';
   let filtroCategoriaEstoque = 'todos';
@@ -3708,6 +3709,9 @@
     if (aba !== 'pedidos') {
       removerBarraHorizontalFixaPedidos();
     }
+    if (aba !== 'os') {
+      removerBarraHorizontalFixaOS();
+    }
 
     document.querySelectorAll('.menu-item[data-aba]').forEach(item => {
       if (item.getAttribute('data-aba') === aba) {
@@ -5268,7 +5272,7 @@
 
     function obterPedidosFiltradosOrdenados(termoStr, statusStr) {
       const termo = String(termoStr || '').toLowerCase();
-      const st = String(statusStr || 'TODOS');
+      const st = String(statusStr || 'ATIVOS');
       const filtrados = (db.pedidos || []).filter(p => {
         const matchesTermo = (p.clienteNome || '').toLowerCase().includes(termo) ||
           (p.produtoNome || '').toLowerCase().includes(termo) ||
@@ -5278,7 +5282,7 @@
         if (st === 'TODOS') {
           matchesStatus = true;
         } else if (st === 'ATIVOS') {
-          matchesStatus = p.status !== 'Cancelado';
+          matchesStatus = p.status !== 'Cancelado' && p.status !== 'Cancelada';
         } else {
           matchesStatus = (p.status === st);
         }
@@ -5294,13 +5298,13 @@
         <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
           <input type="text" id="filtroPedidoBusca" class="form-input" style="width: 240px;" placeholder="Buscar cliente, número ou modelo...">
           <select id="filtroPedidoStatus" class="form-select" style="width: 175px;">
-            <option value="TODOS">Todos os Status</option>
-            <option value="ATIVOS">Apenas Ativos (Sem Cancelados)</option>
-            <option value="Em Producao">Em Produção</option>
-            <option value="Quarentena">Em Quarentena</option>
-            <option value="Orcamento">Apenas Orçamento</option>
-            <option value="Finalizado">Finalizados</option>
-            <option value="Cancelado">🚫 Apenas Cancelados</option>
+            <option value="ATIVOS" ${estadoFiltrosPedidos.status === 'ATIVOS' ? 'selected' : ''}>Pedidos Ativos</option>
+            <option value="TODOS" ${estadoFiltrosPedidos.status === 'TODOS' ? 'selected' : ''}>Todos os Status</option>
+            <option value="Em Producao" ${estadoFiltrosPedidos.status === 'Em Producao' ? 'selected' : ''}>Em Produção</option>
+            <option value="Quarentena" ${estadoFiltrosPedidos.status === 'Quarentena' ? 'selected' : ''}>Em Quarentena</option>
+            <option value="Orcamento" ${estadoFiltrosPedidos.status === 'Orcamento' ? 'selected' : ''}>Apenas Orçamento</option>
+            <option value="Finalizado" ${estadoFiltrosPedidos.status === 'Finalizado' ? 'selected' : ''}>Finalizados</option>
+            <option value="Cancelado" ${estadoFiltrosPedidos.status === 'Cancelado' ? 'selected' : ''}>🚫 Apenas Cancelados</option>
           </select>
           <select id="filtroPedidoOrdem" class="form-select" style="width: 205px;" title="Ordenar pedidos por número e data">
             <option value="desc" ${ordenacaoPedidos === 'desc' ? 'selected' : ''}>🔽 Mais recentes primeiro</option>
@@ -5360,7 +5364,7 @@
     const ordemSelect = document.getElementById('filtroPedidoOrdem');
 
     if (buscaInput) buscaInput.value = estadoFiltrosPedidos.busca || '';
-    if (statusSelect) statusSelect.value = estadoFiltrosPedidos.status || 'TODOS';
+    if (statusSelect) statusSelect.value = estadoFiltrosPedidos.status || 'ATIVOS';
     if (ordemSelect) ordemSelect.value = estadoFiltrosPedidos.ordem || 'desc';
 
     function aplicarFiltros() {
@@ -6348,6 +6352,118 @@
 
     atualizarGeometriaBarraFixaPedidos();
     requestAnimationFrame(atualizarGeometriaBarraFixaPedidos);
+  }
+
+  let limparBarraHorizontalFixaOS = null;
+
+  function removerBarraHorizontalFixaOS() {
+    if (typeof limparBarraHorizontalFixaOS === 'function') {
+      limparBarraHorizontalFixaOS();
+      limparBarraHorizontalFixaOS = null;
+    }
+    const existente = document.getElementById('erpBarraHorizontalFixaOS');
+    if (existente) {
+      existente.remove();
+    }
+  }
+
+  function inicializarBarraHorizontalFixaOS() {
+    removerBarraHorizontalFixaOS();
+
+    const tableWrapper = document.querySelector('#osContainerVisualizacao .table-wrapper');
+    if (!tableWrapper || tableWrapper.offsetParent === null) {
+      return;
+    }
+    const tabela = tableWrapper.querySelector('.erp-table-os');
+
+    const barraFixa = document.createElement('div');
+    barraFixa.id = 'erpBarraHorizontalFixaOS';
+
+    const inner = document.createElement('div');
+    inner.id = 'erpBarraHorizontalFixaOSInner';
+    inner.style.height = '1px';
+    barraFixa.appendChild(inner);
+    document.body.appendChild(barraFixa);
+
+    let bloqueioSyncOrigem = null;
+    let timerBloqueioId = 0;
+
+    function liberarBloqueioSync() {
+      if (timerBloqueioId) clearTimeout(timerBloqueioId);
+      timerBloqueioId = setTimeout(() => {
+        bloqueioSyncOrigem = null;
+        timerBloqueioId = 0;
+      }, 100);
+    }
+
+    function atualizarGeometriaBarraFixaOS() {
+      if (!document.body.contains(tableWrapper) || tableWrapper.offsetParent === null) {
+        removerBarraHorizontalFixaOS();
+        return;
+      }
+
+      const rect = tableWrapper.getBoundingClientRect();
+      const larguraTabela = Math.max(tableWrapper.scrollWidth, tabela ? tabela.scrollWidth : 0);
+      if (larguraTabela <= tableWrapper.clientWidth + 2) {
+        barraFixa.style.display = 'none';
+        return;
+      }
+
+      const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+      barraFixa.style.display = 'block';
+      barraFixa.style.left = (rect.left / zoom) + 'px';
+      barraFixa.style.width = (rect.width / zoom) + 'px';
+      inner.style.width = larguraTabela + 'px';
+
+      if (!bloqueioSyncOrigem && Math.abs(barraFixa.scrollLeft - tableWrapper.scrollLeft) > 1) {
+        bloqueioSyncOrigem = 'wrapper';
+        barraFixa.scrollLeft = tableWrapper.scrollLeft;
+        liberarBloqueioSync();
+      }
+    }
+
+    const onBarraScroll = () => {
+      if (bloqueioSyncOrigem === 'wrapper') return;
+      bloqueioSyncOrigem = 'barra';
+      if (tableWrapper.scrollLeft !== barraFixa.scrollLeft) {
+        tableWrapper.scrollLeft = barraFixa.scrollLeft;
+      }
+      liberarBloqueioSync();
+    };
+
+    const onWrapperScroll = () => {
+      if (bloqueioSyncOrigem === 'barra') return;
+      bloqueioSyncOrigem = 'wrapper';
+      if (barraFixa.scrollLeft !== tableWrapper.scrollLeft) {
+        barraFixa.scrollLeft = tableWrapper.scrollLeft;
+      }
+      liberarBloqueioSync();
+    };
+
+    barraFixa.addEventListener('scroll', onBarraScroll, { passive: true });
+    tableWrapper.addEventListener('scroll', onWrapperScroll, { passive: true });
+    window.addEventListener('resize', atualizarGeometriaBarraFixaOS);
+
+    let resizeObserver = null;
+    if (typeof ResizeObserver === 'function') {
+      resizeObserver = new ResizeObserver(() => {
+        atualizarGeometriaBarraFixaOS();
+      });
+      resizeObserver.observe(tabela || tableWrapper);
+    }
+
+    limparBarraHorizontalFixaOS = () => {
+      if (timerBloqueioId) clearTimeout(timerBloqueioId);
+      barraFixa.removeEventListener('scroll', onBarraScroll);
+      tableWrapper.removeEventListener('scroll', onWrapperScroll);
+      window.removeEventListener('resize', atualizarGeometriaBarraFixaOS);
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
+    };
+
+    atualizarGeometriaBarraFixaOS();
+    requestAnimationFrame(atualizarGeometriaBarraFixaOS);
   }
 
   /* ==========================================================================
@@ -16158,14 +16274,14 @@
 
     return `
       <div class="table-wrapper">
-        <table class="erp-table">
+        <table class="erp-table erp-table-os ${osMostrarColunaProdutoTextil ? '' : 'os-ocultar-produto-textil'}">
           <thead>
             <tr>
               <th>Mockup 3x4</th>
               <th>Código OS</th>
               <th>Pedido Nº</th>
               <th>Cliente</th>
-              <th>Produto Têxtil</th>
+              <th class="col-os-produto-textil">Produto Têxtil</th>
               <th>Grade</th>
               <th>Prazo & Contagem</th>
               <th>Costureira / Facção</th>
@@ -16212,7 +16328,7 @@
                   </td>
                   <td class="text-mono">#${os.pedidoNumero}</td>
                   <td><strong>${os.cliente}</strong></td>
-                  <td>
+                  <td class="col-os-produto-textil">
                     <strong>${os.produto}</strong>
                     ${(os.isVestuarioPronto || (os.itens && os.itens.some(it => it.isVestuarioPronto))) ? `
                       <div style="margin-top: 2px;">
@@ -16303,7 +16419,10 @@
             <option value="TODOS" ${filtroOSStatus === 'TODOS' ? 'selected' : ''}>📋 Todas as Ordens (Tudo)</option>
           </select>
         </div>
-        <div style="display: flex; align-items: center; gap: 10px;">
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnToggleProdutoTextilOS" style="font-size: 11.5px; font-weight: 700;">
+            ${osMostrarColunaProdutoTextil ? '🙈 Ocultar Produto Têxtil' : '👁️ Ver Produto Têxtil'}
+          </button>
           <span class="status-pill status-gray text-mono" id="contadorFichasOSTopo">0 Fichas</span>
           <button class="btn btn-primary btn-sm" id="btnEmitirNovaOSTopo" style="font-weight: 800; display: inline-flex; align-items: center; gap: 6px;">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
@@ -16362,6 +16481,7 @@
       if (container) {
         container.innerHTML = renderizarTabelaOrdensServicoHtml(filtradas);
         configurarEventosTabelaOS();
+        requestAnimationFrame(() => inicializarBarraHorizontalFixaOS());
       }
     }
 
@@ -16373,6 +16493,19 @@
         });
       });
     }
+
+    document.getElementById('btnToggleProdutoTextilOS')?.addEventListener('click', () => {
+      osMostrarColunaProdutoTextil = !osMostrarColunaProdutoTextil;
+      const btnToggle = document.getElementById('btnToggleProdutoTextilOS');
+      if (btnToggle) {
+        btnToggle.textContent = osMostrarColunaProdutoTextil ? '🙈 Ocultar Produto Têxtil' : '👁️ Ver Produto Têxtil';
+      }
+      const tabelaOs = document.querySelector('#osContainerVisualizacao .erp-table-os');
+      if (tabelaOs) {
+        tabelaOs.classList.toggle('os-ocultar-produto-textil', !osMostrarColunaProdutoTextil);
+      }
+      requestAnimationFrame(() => inicializarBarraHorizontalFixaOS());
+    });
 
     document.getElementById('filtroOSBuscaInput')?.addEventListener('input', aplicarFiltrosOS);
     document.getElementById('filtroOSStatusSelect')?.addEventListener('change', aplicarFiltrosOS);
