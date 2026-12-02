@@ -1412,7 +1412,6 @@
     configurarCliqueStatusNuvem();
     configurarCliqueGlobalMockups();
     configurarFechamentoModaisGlobal();
-    inicializarBarraRolagemFixa();
     inicializarScrollFluidoModais();
     inicializarSidebarToggle();
 
@@ -2541,10 +2540,10 @@
   // Permite rolar lateralmente qualquer tabela sem descer até o fim da página
   // ==========================================================================
   function inicializarScrollFluidoModais() {
-    if (window.__erpScrollFluidoModaisAtivo) return;
+    if (window.__erpScrollFluidoModaisAtivo || !modalContainer) return;
     window.__erpScrollFluidoModaisAtivo = true;
 
-    document.addEventListener('wheel', (e) => {
+    modalContainer.addEventListener('wheel', (e) => {
       if (e.ctrlKey || !e.deltaY || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
       const target = e.target && e.target.nodeType === 1 ? e.target : e.target?.parentElement;
       if (!target || !target.closest) return;
@@ -2584,134 +2583,6 @@
         }
       }
     }, { passive: false });
-  }
-
-  function inicializarBarraRolagemFixa() {
-    let floatingBar = document.getElementById('erpFloatingHorizontalScrollbar');
-    let floatingInner = document.getElementById('erpFloatingHorizontalScrollbarInner');
-
-    if (!floatingBar) {
-      floatingBar = document.createElement('div');
-      floatingBar.id = 'erpFloatingHorizontalScrollbar';
-      floatingBar.className = 'erp-floating-scrollbar';
-      floatingBar.setAttribute('aria-hidden', 'true');
-      floatingBar.setAttribute('title', 'Arraste para rolar a tabela lateralmente sem descer até o fim');
-      floatingInner = document.createElement('div');
-      floatingInner.id = 'erpFloatingHorizontalScrollbarInner';
-      floatingInner.className = 'erp-floating-scrollbar-inner';
-      floatingBar.appendChild(floatingInner);
-      const erpMain = document.querySelector('.erp-main') || document.body;
-      erpMain.appendChild(floatingBar);
-    }
-
-    let tabelaAtiva = null;
-    let sincronizando = false;
-
-    function atualizarBarra() {
-      if (!floatingBar || !floatingInner) return;
-      const tabelas = Array.from(document.querySelectorAll('.table-wrapper'));
-      const vh = window.innerHeight || document.documentElement.clientHeight;
-
-      let tabelaCandidata = null;
-
-      for (const t of tabelas) {
-        if (t.scrollWidth > t.clientWidth + 2) {
-          const rect = t.getBoundingClientRect();
-          // Se a tabela está na tela e seu fundo está abaixo da tela
-          if (rect.top < vh - 40 && rect.bottom > vh) {
-            tabelaCandidata = t;
-            break;
-          }
-        }
-      }
-
-      if (!tabelaCandidata) {
-        floatingBar.style.display = 'none';
-        tabelaAtiva = null;
-        return;
-      }
-
-      const rect = tabelaCandidata.getBoundingClientRect();
-
-      // Se o fundo da tabela já está visível dentro da janela, a barra nativa já está acessível
-      if (rect.bottom <= vh + 5) {
-        floatingBar.style.display = 'none';
-        tabelaAtiva = null;
-        return;
-      }
-
-      tabelaAtiva = tabelaCandidata;
-
-      // Exibe e ajusta posição e tamanho
-      floatingBar.style.display = 'block';
-      const leftPos = Math.max(0, rect.left);
-      const widthVal = Math.max(100, Math.min(window.innerWidth - leftPos, rect.width));
-      floatingBar.style.left = leftPos + 'px';
-      floatingBar.style.width = widthVal + 'px';
-      floatingInner.style.width = Math.max(tabelaCandidata.scrollWidth, widthVal + 400) + 'px';
-
-      // Sincroniza a posição de rolagem proporcionalmente
-      const maxTable = tabelaCandidata.scrollWidth - tabelaCandidata.clientWidth;
-      const maxFloating = floatingBar.scrollWidth - floatingBar.clientWidth;
-
-      if (!sincronizando && maxTable > 0 && maxFloating > 0) {
-        sincronizando = true;
-        const pct = Math.min(1, Math.max(0, tabelaCandidata.scrollLeft / maxTable));
-        floatingBar.scrollLeft = Math.round(pct * maxFloating);
-        requestAnimationFrame(() => {
-          sincronizando = false;
-        });
-      }
-    }
-
-    // Ao arrastar a barra flutuante: calcula a porcentagem e aplica na tabela
-    // Isso garante que se o usuário arrastar até o fim, a tabela VAI até a última coluna sem truncar
-    floatingBar.addEventListener('scroll', () => {
-      if (sincronizando || !tabelaAtiva) return;
-      const maxFloating = floatingBar.scrollWidth - floatingBar.clientWidth;
-      const maxTable = tabelaAtiva.scrollWidth - tabelaAtiva.clientWidth;
-      if (maxFloating <= 0 || maxTable <= 0) return;
-
-      sincronizando = true;
-      const pct = Math.min(1, Math.max(0, floatingBar.scrollLeft / maxFloating));
-      tabelaAtiva.scrollLeft = Math.round(pct * maxTable);
-      requestAnimationFrame(() => {
-        sincronizando = false;
-      });
-    }, { passive: true });
-
-    window.addEventListener('scroll', atualizarBarra, { passive: true });
-    window.addEventListener('resize', atualizarBarra, { passive: true });
-
-    document.addEventListener('scroll', (e) => {
-      if (e.target && e.target.classList && e.target.classList.contains('table-wrapper')) {
-        if (e.target === tabelaAtiva && !sincronizando) {
-          const maxFloating = floatingBar.scrollWidth - floatingBar.clientWidth;
-          const maxTable = e.target.scrollWidth - e.target.clientWidth;
-          if (maxFloating > 0 && maxTable > 0) {
-            sincronizando = true;
-            const pct = Math.min(1, Math.max(0, e.target.scrollLeft / maxTable));
-            floatingBar.scrollLeft = Math.round(pct * maxFloating);
-            requestAnimationFrame(() => {
-              sincronizando = false;
-            });
-          }
-        }
-      }
-    }, true);
-
-    const contentAreaElem = document.getElementById('contentArea');
-    if (contentAreaElem && window.MutationObserver) {
-      const observer = new MutationObserver(() => {
-        setTimeout(atualizarBarra, 40);
-        setTimeout(atualizarBarra, 200);
-      });
-      observer.observe(contentAreaElem, { childList: true, subtree: true });
-    }
-
-    window.ERP_ATUALIZAR_BARRA_ROLAGEM = atualizarBarra;
-    setTimeout(atualizarBarra, 100);
-    setTimeout(atualizarBarra, 400);
   }
 
   // Notificações Toast do Sistema (Zero Emojis, Puros SVGs)
@@ -3827,10 +3698,10 @@
     }
 
     abaAtiva = aba;
-    const isAbaPedidos = aba === 'pedidos';
-    document.documentElement.classList.toggle('aba-pedidos-ativa', isAbaPedidos);
-    document.body.classList.toggle('aba-pedidos-ativa', isAbaPedidos);
     fecharTodosModais();
+    if (aba !== 'pedidos') {
+      removerBarraHorizontalFixaPedidos();
+    }
 
     document.querySelectorAll('.menu-item[data-aba]').forEach(item => {
       if (item.getAttribute('data-aba') === aba) {
@@ -3900,11 +3771,6 @@
         break;
       default:
         renderizarAbertura();
-    }
-
-    if (typeof window.ERP_ATUALIZAR_BARRA_ROLAGEM === 'function') {
-      setTimeout(window.ERP_ATUALIZAR_BARRA_ROLAGEM, 40);
-      setTimeout(window.ERP_ATUALIZAR_BARRA_ROLAGEM, 250);
     }
 
     // Tradução instantânea nativa para o idioma ativo (0ms)
@@ -5530,6 +5396,7 @@
 
     configurarEventosPedidos();
     restaurarScrollPedidos();
+    requestAnimationFrame(() => inicializarBarraHorizontalFixaPedidos());
   }
 
   function ordenarListaPedidos(lista) {
@@ -5565,25 +5432,25 @@
     }
 
     return `
-      <div class="table-wrapper">
-        <div class="table-header-bar">
-          <div class="table-title">Ordens de Pedidos Oficiais & Orçamentos Ativos (${pedidos.length})</div>
-          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="window.ERP.toggleTodasGradesTabela(this)" title="Expandir ou recolher todas as grades de tamanhos na tabela" style="padding: 3px 9px; font-size: 11px; font-weight: 700; color: #1e40af; background: #eff6ff; border: 1px solid #bfdbfe; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
-              <span>👁️</span> <span>Ver Todas as Grades</span>
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="window.ERP.toggleTodasAcoesTabela(this)" title="Expandir ou recolher todas as opções de ações na tabela" style="padding: 3px 9px; font-size: 11px; font-weight: 700; color: #1e293b; background: #ffffff; border: 1px solid #cbd5e1; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
-              <span>⚡</span> <span>Ver Todas as Ações</span>
-            </button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="const w=this.closest('.table-wrapper');w.scrollTo({left:0,behavior:'smooth'})" title="Rolar para o Início da Tabela" style="padding: 3px 8px; font-size: 11px; font-weight: 700;">◀ Início</button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="const w=this.closest('.table-wrapper');w.scrollTo({left:w.scrollWidth,behavior:'smooth'})" title="Rolar para Ações, Status e Totais" style="padding: 3px 8px; font-size: 11px; font-weight: 700;">Ações & Totais ▶</button>
-            <span class="table-scroll-hint" title="Use a barra fixa no rodapé da tela para navegar pelas colunas sem descer a página">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"></polyline><polyline points="19 18 13 12 19 6"></polyline></svg>
-              Barra Fixa Ativa
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline><polyline points="5 18 11 12 5 6"></polyline></svg>
-            </span>
-          </div>
+      <div class="table-header-bar">
+        <div class="table-title">Ordens de Pedidos Oficiais & Orçamentos Ativos (${pedidos.length})</div>
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="window.ERP.toggleTodasGradesTabela(this)" title="Expandir ou recolher todas as grades de tamanhos na tabela" style="padding: 3px 9px; font-size: 11px; font-weight: 700; color: #1e40af; background: #eff6ff; border: 1px solid #bfdbfe; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
+            <span>👁️</span> <span>Ver Todas as Grades</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="window.ERP.toggleTodasAcoesTabela(this)" title="Expandir ou recolher todas as opções de ações na tabela" style="padding: 3px 9px; font-size: 11px; font-weight: 700; color: #1e293b; background: #ffffff; border: 1px solid #cbd5e1; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;">
+            <span>⚡</span> <span>Ver Todas as Ações</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="const w=document.querySelector('#pedidosContainerVisualizacao .table-wrapper');if(w)w.scrollTo({left:0,behavior:'smooth'})" title="Rolar para o Início da Tabela" style="padding: 3px 8px; font-size: 11px; font-weight: 700;">◀ Início</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="const w=document.querySelector('#pedidosContainerVisualizacao .table-wrapper');if(w)w.scrollTo({left:w.scrollWidth,behavior:'smooth'})" title="Rolar para Ações, Status e Totais" style="padding: 3px 8px; font-size: 11px; font-weight: 700;">Ações & Totais ▶</button>
+          <span class="table-scroll-hint" title="Use a barra fixa no rodapé da tela para navegar pelas colunas sem descer a página">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"></polyline><polyline points="19 18 13 12 19 6"></polyline></svg>
+            Barra Fixa Ativa
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline><polyline points="5 18 11 12 5 6"></polyline></svg>
+          </span>
         </div>
+      </div>
+      <div class="table-wrapper">
         <table class="erp-table erp-table-pedidos">
           <thead>
             <tr>
@@ -6361,6 +6228,120 @@
         atualizarEtapaPedido(p.id, etapaDestino);
       });
     });
+
+    inicializarBarraHorizontalFixaPedidos();
+  }
+
+  let limparBarraHorizontalFixaPedidos = null;
+
+  function removerBarraHorizontalFixaPedidos() {
+    if (typeof limparBarraHorizontalFixaPedidos === 'function') {
+      limparBarraHorizontalFixaPedidos();
+      limparBarraHorizontalFixaPedidos = null;
+    }
+    const existente = document.getElementById('erpBarraHorizontalFixaPedidos');
+    if (existente) {
+      existente.remove();
+    }
+  }
+
+  function inicializarBarraHorizontalFixaPedidos() {
+    removerBarraHorizontalFixaPedidos();
+
+    const tableWrapper = document.querySelector('#pedidosContainerVisualizacao .table-wrapper');
+    if (!tableWrapper || tableWrapper.offsetParent === null) {
+      return;
+    }
+    const tabela = tableWrapper.querySelector('.erp-table-pedidos');
+
+    const barraFixa = document.createElement('div');
+    barraFixa.id = 'erpBarraHorizontalFixaPedidos';
+
+    const inner = document.createElement('div');
+    inner.id = 'erpBarraHorizontalFixaInner';
+    inner.style.height = '1px';
+    barraFixa.appendChild(inner);
+    document.body.appendChild(barraFixa);
+
+    let bloqueioSyncOrigem = null;
+    let timerBloqueioId = 0;
+
+    function liberarBloqueioSync() {
+      if (timerBloqueioId) clearTimeout(timerBloqueioId);
+      timerBloqueioId = setTimeout(() => {
+        bloqueioSyncOrigem = null;
+        timerBloqueioId = 0;
+      }, 100);
+    }
+
+    function atualizarGeometriaBarraFixaPedidos() {
+      if (!document.body.contains(tableWrapper) || tableWrapper.offsetParent === null) {
+        removerBarraHorizontalFixaPedidos();
+        return;
+      }
+
+      const rect = tableWrapper.getBoundingClientRect();
+      const larguraTabela = Math.max(tableWrapper.scrollWidth, tabela ? tabela.scrollWidth : 0);
+      if (larguraTabela <= tableWrapper.clientWidth + 2) {
+        barraFixa.style.display = 'none';
+        return;
+      }
+
+      const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+      barraFixa.style.display = 'block';
+      barraFixa.style.left = (rect.left / zoom) + 'px';
+      barraFixa.style.width = (rect.width / zoom) + 'px';
+      inner.style.width = larguraTabela + 'px';
+
+      if (!bloqueioSyncOrigem && Math.abs(barraFixa.scrollLeft - tableWrapper.scrollLeft) > 1) {
+        bloqueioSyncOrigem = 'wrapper';
+        barraFixa.scrollLeft = tableWrapper.scrollLeft;
+        liberarBloqueioSync();
+      }
+    }
+
+    const onBarraScroll = () => {
+      if (bloqueioSyncOrigem === 'wrapper') return;
+      bloqueioSyncOrigem = 'barra';
+      if (tableWrapper.scrollLeft !== barraFixa.scrollLeft) {
+        tableWrapper.scrollLeft = barraFixa.scrollLeft;
+      }
+      liberarBloqueioSync();
+    };
+
+    const onWrapperScroll = () => {
+      if (bloqueioSyncOrigem === 'barra') return;
+      bloqueioSyncOrigem = 'wrapper';
+      if (barraFixa.scrollLeft !== tableWrapper.scrollLeft) {
+        barraFixa.scrollLeft = tableWrapper.scrollLeft;
+      }
+      liberarBloqueioSync();
+    };
+
+    barraFixa.addEventListener('scroll', onBarraScroll, { passive: true });
+    tableWrapper.addEventListener('scroll', onWrapperScroll, { passive: true });
+    window.addEventListener('resize', atualizarGeometriaBarraFixaPedidos);
+
+    let resizeObserver = null;
+    if (typeof ResizeObserver === 'function') {
+      resizeObserver = new ResizeObserver(() => {
+        atualizarGeometriaBarraFixaPedidos();
+      });
+      resizeObserver.observe(tabela || tableWrapper);
+    }
+
+    limparBarraHorizontalFixaPedidos = () => {
+      if (timerBloqueioId) clearTimeout(timerBloqueioId);
+      barraFixa.removeEventListener('scroll', onBarraScroll);
+      tableWrapper.removeEventListener('scroll', onWrapperScroll);
+      window.removeEventListener('resize', atualizarGeometriaBarraFixaPedidos);
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
+    };
+
+    atualizarGeometriaBarraFixaPedidos();
+    requestAnimationFrame(atualizarGeometriaBarraFixaPedidos);
   }
 
   /* ==========================================================================
