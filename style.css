@@ -130,6 +130,11 @@ body {
   padding: 0;
 }
 
+html:has(.modal-overlay.active),
+body:has(.modal-overlay.active) {
+  overflow: hidden;
+}
+
 /* Layout Principal em Grade Industrial */
 .erp-container {
   display: flex;
@@ -239,6 +244,7 @@ body {
 .sidebar-menu {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 14px 10px;
   display: flex;
   flex-direction: column;
@@ -672,6 +678,7 @@ body {
   max-width: 100%;
   position: relative;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
   scrollbar-width: auto;
   scrollbar-color: #475569 #e2e8f0;
 }
@@ -1322,7 +1329,6 @@ button.status-pill:hover {
   position: relative;
   overflow: hidden !important;
   margin: auto;
-  overscroll-behavior-y: auto;
 }
 
 .modal-header {
@@ -1383,7 +1389,7 @@ button.status-pill:hover {
   scrollbar-width: thin;
   scrollbar-color: #64748b #e2e8f0;
   min-height: 80px;
-  overscroll-behavior-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .modal-footer {
@@ -1547,6 +1553,7 @@ button.status-pill:hover {
   max-height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior-y: contain;
   flex-shrink: 0;
   scrollbar-width: thin;
   scrollbar-color: #94a3b8 #f1f5f9;
@@ -2449,6 +2456,7 @@ button.status-pill:hover {
   background: radial-gradient(circle at 50% 15%, #06323d 0%, #031820 55%, #010a0e 100%);
   padding: 16px;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   box-sizing: border-box;
 }
 
@@ -3022,6 +3030,7 @@ button.status-pill:hover {
   display: flex;
   justify-content: center;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   position: relative;
 }
 
@@ -3572,6 +3581,7 @@ body.sidebar-open-mobile .mobile-sidebar-backdrop {
     padding: 14px !important;
     border-radius: 14px !important;
     overflow-y: auto !important;
+    overscroll-behavior: contain !important;
     -webkit-overflow-scrolling: touch !important;
   }
 
