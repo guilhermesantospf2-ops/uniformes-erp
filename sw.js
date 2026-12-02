@@ -1,22 +1,18 @@
-const CACHE_NAME = 'texfy-erp-desktop-v10.2.0';
+const CACHE_NAME = 'texfy-erp-desktop-v10.2.1';
 
 const CORE_ASSETS = [
   '/',
-  '/index.html',
-  '/demo.html',
+  '/demo',
   '/cliente',
-  '/cliente.html',
   '/time',
-  '/time.html',
   '/coleta',
-  '/coleta.html',
   '/style.css?v=10.2.0',
-  '/app.js?v=10.2.0',
-  '/cloud-sync.js?v=10.2.0',
+  '/app.js?v=10.2.1',
+  '/cloud-sync.js?v=10.2.1',
   '/nesting-engine.js?v=10.0.0',
   '/market-benchmark.js?v=10.0.0',
   '/mock-data.js?v=10.2.0',
-  '/pwa-install.js?v=10.2.0',
+  '/pwa-install.js?v=10.2.1',
   '/pix-engine.js?v=10.0.0',
   '/pix-qrcode.min.js',
   '/infinitepay-engine.js?v=10.0.0',
@@ -88,6 +84,18 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(event.request.url, { cache: 'no-store', credentials: 'same-origin' })
         .then((networkResponse) => {
+          // Navegações em Chromium rejeitam Response com redirected === true (ERR_FAILED),
+          // o que ocorre na Vercel com cleanUrls: true (ex.: /demo.html -> 308 -> /demo).
+          if (networkResponse && networkResponse.redirected) {
+            if (event.request.mode === 'navigate' && networkResponse.url && networkResponse.url !== event.request.url) {
+              return Response.redirect(networkResponse.url, 302);
+            }
+            return new Response(networkResponse.body, {
+              status: networkResponse.status,
+              statusText: networkResponse.statusText,
+              headers: networkResponse.headers
+            });
+          }
           if (networkResponse && networkResponse.ok && networkResponse.status === 200) {
             const clone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
@@ -98,9 +106,9 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(() => {
           return caches.match(event.request).then((cachedResponse) => {
-            if (cachedResponse) return cachedResponse;
+            if (cachedResponse && !cachedResponse.redirected) return cachedResponse;
             if (event.request.mode === 'navigate' || event.request.destination === 'document') {
-              return caches.match('/index.html') || new Response('Modo Offline', { status: 503 });
+              return caches.match('/').then((home) => home || new Response('Modo Offline', { status: 503 }));
             }
             return new Response('Recurso Indisponível Offline', { status: 503 });
           });
@@ -113,7 +121,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(event.request)
       .then((networkResponse) => {
-        if (networkResponse && networkResponse.ok && networkResponse.status === 200) {
+        if (networkResponse && !networkResponse.redirected && networkResponse.ok && networkResponse.status === 200) {
           const clone = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => {
             cache.put(event.request, clone).catch(() => {});

@@ -11,7 +11,7 @@
 
   // 1. Registra o Service Worker com auto-update forçado e limpeza de caches legados
   if ('serviceWorker' in navigator) {
-    const CURRENT_CACHE_NAME = 'texfy-erp-desktop-v10.2.0';
+    const CURRENT_CACHE_NAME = 'texfy-erp-desktop-v10.2.1';
     const hadController = Boolean(navigator.serviceWorker.controller);
     let swReloadTriggered = false;
 

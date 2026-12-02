@@ -1825,7 +1825,7 @@
               <p style="font-size: 11.5px; color: #cbd5e1; margin: 0 0 10px 0; line-height: 1.4;">
                 O acesso ao sistema é liberado após a adesão. Escolha seu plano com Cartão até 12x ou Pix para ativar sua confecção.
               </p>
-              <a href="vendas.html#planos" style="display: flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 14px; font-size: 12px; font-weight: 800; background: #0d9488; color: #ffffff; text-decoration: none; border-radius: 6px; box-shadow: 0 2px 6px rgba(13, 148, 136, 0.3); transition: all 0.2s;" onmouseover="this.style.background='#0f766e'" onmouseout="this.style.background='#0d9488'">
+              <a href="/vendas#planos" style="display: flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 14px; font-size: 12px; font-weight: 800; background: #0d9488; color: #ffffff; text-decoration: none; border-radius: 6px; box-shadow: 0 2px 6px rgba(13, 148, 136, 0.3); transition: all 0.2s;" onmouseover="this.style.background='#0f766e'" onmouseout="this.style.background='#0d9488'">
                 <span>Conhecer Planos & Assinar (a partir de R$ 107/mês) &rarr;</span>
               </a>
             </div>
@@ -1931,7 +1931,7 @@
                 </button>
               </div>
             ` : ''}
-            <a href="demo.html" id="gateBtnEntrarDemo" style="background: none; border: none; cursor: pointer; color: #0284c7; font-weight: 700; font-size: 12.5px; text-decoration: underline; display: inline-flex; align-items: center; justify-content: center; gap: 5px;">
+            <a href="/demo" id="gateBtnEntrarDemo" style="background: none; border: none; cursor: pointer; color: #0284c7; font-weight: 700; font-size: 12.5px; text-decoration: underline; display: inline-flex; align-items: center; justify-content: center; gap: 5px;">
               ✨ Explorar Modo Demonstração Showroom (Sem Cadastro) &rarr;
             </a>
             <button type="button" id="gateBtnInstalarApp" style="margin-top: 4px; background: rgba(3, 43, 53, 0.05); border: 1px dashed #0d9488; border-radius: 6px; padding: 7px 10px; cursor: pointer; color: #0f766e; font-weight: 700; font-size: 11.5px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;">
