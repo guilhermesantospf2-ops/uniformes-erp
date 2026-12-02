@@ -28993,57 +28993,44 @@
     // Desmembra itens por tamanho caso o item ou pedido possua grade de tamanhos (como na DANFE oficial)
     const itens = [];
     rawItens.forEach((it, idx) => {
-      if (it.grade && typeof it.grade === 'object') {
-        const TAM_ORDEM = ['pp', 'p', 'm', 'g', 'gg', 'xg', 'g1', 'g2', 'g3', 'g4', 'g5', 'inf2', 'inf4', 'inf6', 'inf8', 'inf10', 'inf12', 'inf14', 'inf16'];
-        let gerouTamanho = false;
-        TAM_ORDEM.forEach(tam => {
-          const q = parseInt(it.grade[tam], 10);
-          if (q > 0) {
-            gerouTamanho = true;
-            const cor = it.cor || it.corPrincipal || '';
-            const desc = `${it.descricao || it.produtoNome || 'Camiseta'}${cor ? ' - ' + cor : ''}/${tam.toUpperCase()}`;
-            const vUnit = Number(it.valorUnitario || it.precoUnitario || 39.00);
-            itens.push({
-              codigo: it.codigo || String(idx + 1),
-              descricao: desc,
-              ncm: String(it.ncm || '6109.90.00').replace(/\D/g, ''),
-              csosn: formatarOrigemCstDanfe(it),
-              cfop: it.cfop || '5101',
-              unidade: it.unidade || 'UN',
-              quantidade: q,
-              valorUnitario: vUnit,
-              valorTotal: q * vUnit
-            });
-          }
-        });
-        if (!gerouTamanho) {
-          const q = Number(it.quantidade || 1);
-          const vUnit = Number(it.valorUnitario || 0);
+      const tamsDanfe = (it.grade && typeof it.grade === 'object' && typeof obterTamanhosSelecionadosGrade === 'function')
+        ? obterTamanhosSelecionadosGrade(it.grade)
+        : [];
+      if (tamsDanfe.length > 0) {
+        const nomeBase = String(it.descricao || it.produtoNome || 'Produto Textil').trim();
+        const cor = String(it.cor || it.corPrincipal || it.corTecido || '').trim();
+        const vBase = Number(it.valorUnitario || it.precoVendaUnitario || it.precoUnitario || 0);
+        const precosTam = it.precosPorTamanho || {};
+        tamsDanfe.forEach(s => {
+          const pTam = (precosTam[s.chave] != null && !isNaN(precosTam[s.chave]) && parseFloat(precosTam[s.chave]) > 0)
+            ? parseFloat(precosTam[s.chave])
+            : vBase;
+          const desc = `${nomeBase} - ${cor ? cor + '/' : ''}${s.tam}`.slice(0, 120);
           itens.push({
-            codigo: it.codigo || String(idx + 1),
-            descricao: it.descricao || 'Produto Textil',
+            codigo: it.codigo || `MOD-${String(idx + 1).padStart(3, '0')}`,
+            descricao: desc,
             ncm: String(it.ncm || '6109.90.00').replace(/\D/g, ''),
             csosn: formatarOrigemCstDanfe(it),
             cfop: it.cfop || '5101',
             unidade: it.unidade || 'UN',
-            quantidade: q,
-            valorUnitario: vUnit,
-            valorTotal: q * vUnit
+            quantidade: s.qtd,
+            valorUnitario: pTam,
+            valorTotal: Number((s.qtd * pTam).toFixed(2))
           });
-        }
+        });
       } else {
         const q = Number(it.quantidade || 1);
         const vUnit = Number(it.valorUnitario || 0);
         itens.push({
-          codigo: it.codigo || String(idx + 1),
-          descricao: it.descricao || 'Produto Textil',
+          codigo: it.codigo || `MOD-${String(idx + 1).padStart(3, '0')}`,
+          descricao: String(it.descricao || it.produtoNome || 'Produto Textil').trim().slice(0, 120),
           ncm: String(it.ncm || '6109.90.00').replace(/\D/g, ''),
           csosn: formatarOrigemCstDanfe(it),
           cfop: it.cfop || '5101',
           unidade: it.unidade || 'UN',
           quantidade: q,
           valorUnitario: vUnit,
-          valorTotal: it.valorTotal != null ? Number(it.valorTotal) : (q * vUnit)
+          valorTotal: it.valorTotal != null ? Number(it.valorTotal) : Number((q * vUnit).toFixed(2))
         });
       }
     });
@@ -30849,10 +30836,12 @@
 
       listaFonte.forEach((it, idx) => {
         const qtdTotalItem = Number(it.grade?.total || it.quantidade || 0) || 1;
-        const nomeBase = it.produtoNome || p.produtoNome || 'Uniforme';
-        const corBase = it.corPrincipal || it.corTecido || '';
-        const corStr = corBase ? ` (${corBase})` : '';
-        const ncmItem = obterNcmSugerido(nomeBase);
+        const nomeBase = String(it.produtoNome || it.descricao || p.produtoNome || 'Uniforme').trim();
+        const corBase = String(it.corPrincipal || it.corTecido || '').trim();
+        const ncmItem = it.ncm ? String(it.ncm).replace(/\D/g, '') : obterNcmSugerido(nomeBase);
+        const codigoItem = it.codigo || `MOD-${String(idx + 1).padStart(3, '0')}`;
+        const unidadeItem = it.unidade || 'UN';
+        const csosnItem = String(it.csosn || '102');
 
         // Preço unitário real deste item (nunca usa média geral de outros modelos do pedido)
         let pBaseItem = parseFloat(it.precoVendaUnitario) || parseFloat(it.precoUnitarioVenda) || parseFloat(it.precoUnitario) || parseFloat(it.valorUnitario) || 0;
@@ -30869,49 +30858,33 @@
           : [];
 
         if (tamsSelecionados.length > 0) {
-          const gruposPorPreco = new Map();
           tamsSelecionados.forEach(s => {
             const precoTam = (precosTam[s.chave] != null && !isNaN(precosTam[s.chave]) && parseFloat(precosTam[s.chave]) > 0)
               ? parseFloat(precosTam[s.chave])
               : pBaseItem;
-            const chavePreco = Number(precoTam).toFixed(4);
-            if (!gruposPorPreco.has(chavePreco)) {
-              gruposPorPreco.set(chavePreco, { preco: precoTam, qtd: 0, tams: [] });
-            }
-            const g = gruposPorPreco.get(chavePreco);
-            g.qtd += s.qtd;
-            g.tams.push(`${s.qtd}x ${s.tam}`);
-          });
-
-          const gruposOrdenados = Array.from(gruposPorPreco.values()).sort((a, b) => a.preco - b.preco);
-          const temDiferencaEspecial = gruposOrdenados.length > 1;
-
-          gruposOrdenados.forEach((grp, gIdx) => {
-            const sufixoEsp = temDiferencaEspecial
-              ? (gIdx === 0 ? ` [${grp.tams.join(', ')}]` : ` - Modelo Especial [${grp.tams.join(', ')}]`)
-              : '';
-            const codSufixo = temDiferencaEspecial && gIdx > 0 ? `-ESP${gIdx}` : '';
+            const descLinha = `${nomeBase} - ${corBase ? corBase + '/' : ''}${s.tam}`.slice(0, 120);
             linhasNfe.push({
-              codigo: `MOD-${String(idx + 1).padStart(3, '0')}${codSufixo}`,
-              descricao: `${nomeBase}${corStr}${sufixoEsp}`,
+              codigo: codigoItem,
+              descricao: descLinha,
               ncm: ncmItem,
-              cfop: cfopPadrao,
-              unidade: 'UN',
-              quantidade: grp.qtd,
-              valorUnitario: Number(grp.preco.toFixed(4)),
-              csosn: '102'
+              cfop: it.cfop || cfopPadrao,
+              unidade: unidadeItem,
+              quantidade: s.qtd,
+              valorUnitario: Number(precoTam.toFixed(4)),
+              csosn: csosnItem
             });
           });
         } else {
+          const descLinha = `${nomeBase}${corBase ? ' - ' + corBase : ''}`.slice(0, 120);
           linhasNfe.push({
-            codigo: `MOD-${String(idx + 1).padStart(3, '0')}`,
-            descricao: `${nomeBase}${corStr}`,
+            codigo: codigoItem,
+            descricao: descLinha,
             ncm: ncmItem,
-            cfop: cfopPadrao,
-            unidade: 'UN',
+            cfop: it.cfop || cfopPadrao,
+            unidade: unidadeItem,
             quantidade: qtdTotalItem,
             valorUnitario: Number(pBaseItem.toFixed(4)),
-            csosn: '102'
+            csosn: csosnItem
           });
         }
       });

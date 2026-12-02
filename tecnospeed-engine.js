@@ -288,8 +288,8 @@
       const cfopPadrao = isInter ? (cfg.cfopInterestadualPadrao || '6101') : (cfg.cfopEstadualPadrao || '5101');
       const ambiente = (nfe.ambiente === 'producao' || cfg.ambiente === 'producao') ? 'Production' : 'Test';
 
-      // Itens discriminados com NCM, quantidade, valor unitário e total
-      const rawItems = (nfe.itens && nfe.itens.length > 0) ? nfe.itens : [
+      // Itens discriminados com NCM, quantidade, valor unitário e total (quebrando grade em 1 linha por tamanho)
+      const rawItemsOrig = (nfe.itens && nfe.itens.length > 0) ? nfe.itens : [
         {
           codigo: 'MOD-001',
           descricao: 'calça brim 3 bolsos elástico total',
@@ -301,6 +301,44 @@
           csosn: '102'
         }
       ];
+
+      const ORDEM_TAMANHOS_NFE = ['pp', 'p', 'm', 'g', 'gg', 'xg', 'g1', 'g2', 'g3', 'g4', 'g5', 'inf2', 'inf4', 'inf6', 'inf8', 'inf10', 'inf12', 'inf14', 'inf16', '34', '36', '38', '40', '42', '44', '46', '48', '50', '52', '54', '56', '58', '60'];
+      const rawItems = [];
+      rawItemsOrig.forEach((it, idx) => {
+        if (it.grade && typeof it.grade === 'object') {
+          const chaves = [
+            ...ORDEM_TAMANHOS_NFE.filter(k => Object.prototype.hasOwnProperty.call(it.grade, k)),
+            ...Object.keys(it.grade).filter(k => k !== 'total' && !ORDEM_TAMANHOS_NFE.includes(k))
+          ];
+          const precosTam = it.precosPorTamanho || {};
+          const cor = String(it.cor || it.corPrincipal || it.corTecido || '').trim();
+          const descBase = String(it.descricao || it.produtoNome || 'Produto Textil').trim();
+          const vBase = Number(it.valorUnitario || it.precoVendaUnitario || it.precoUnitario || 0);
+          let gerou = false;
+          chaves.forEach(k => {
+            const q = parseInt(it.grade[k], 10) || 0;
+            if (q > 0) {
+              gerou = true;
+              const pTam = (precosTam[k] != null && !isNaN(precosTam[k]) && parseFloat(precosTam[k]) > 0)
+                ? parseFloat(precosTam[k])
+                : vBase;
+              const tamRotulo = k.toUpperCase().replace(/^INF/, 'INF ');
+              rawItems.push({
+                ...it,
+                codigo: it.codigo || `MOD-${String(idx + 1).padStart(3, '0')}`,
+                descricao: `${descBase} - ${cor ? cor + '/' : ''}${tamRotulo}`.slice(0, 120),
+                quantidade: q,
+                valorUnitario: Number(pTam.toFixed(4))
+              });
+            }
+          });
+          if (!gerou) {
+            rawItems.push(it);
+          }
+        } else {
+          rawItems.push(it);
+        }
+      });
 
       const valorDescontoTotal = Number(nfe.totais?.valorDesconto ?? nfe.valorDesconto ?? 0) || 0;
       const valorFreteTotal = Number(nfe.totais?.valorFrete ?? nfe.valorFrete ?? 0) || 0;
@@ -355,7 +393,7 @@
 
         const itemPayload = {
           code: it.codigo || `MOD-${String(idx + 1).padStart(3, '0')}`,
-          description: it.descricao || it.produtoNome || 'calça brim 3 bolsos elástico total',
+          description: String(it.descricao || it.produtoNome || 'calça brim 3 bolsos elástico total').trim().slice(0, 120),
           cfop: Number(String(it.cfop || cfopPadrao).replace(/\D/g, '')) || 5101,
           ncm: ncmLimpo,
           unit: it.unidade || 'UN',
