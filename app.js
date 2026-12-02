@@ -32074,60 +32074,121 @@
     }
 
     function abrirModalPreviaEmissaoNfe() {
-      const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
       const cliNome = modalEl.querySelector('#emitNfeCliNome').value.trim();
       const cliDoc = modalEl.querySelector('#emitNfeCliDoc').value.trim();
-      const cnpjVal = cliDoc.replace(/\D/g, '');
-      const ieVal = modalEl.querySelector('#emitNfeCliIe').value.trim() || 'ISENTO';
-      const indIeVal = modalEl.querySelector('#emitNfeCliIndIe')?.value ||
-        (cnpjVal.length === 14 && ieVal.replace(/\D/g, '').length > 0 && ieVal.toUpperCase() !== 'ISENTO' ? '1' : '9');
-      const ieTexto = indIeVal === '2'
-        ? 'Contribuinte Isento (2)'
-        : (indIeVal === '9' || ieVal.toUpperCase() === 'ISENTO' ? 'Não Contribuinte / Isento' : ieVal);
+      const cnpjValFinal = cliDoc.replace(/\D/g, '');
+      const ieFormVal = modalEl.querySelector('#emitNfeCliIe').value.trim() || 'ISENTO';
+      const indIeFormVal = modalEl.querySelector('#emitNfeCliIndIe')?.value ||
+        (cnpjValFinal.length === 14 && ieFormVal.replace(/\D/g, '').length > 0 && ieFormVal.toUpperCase() !== 'ISENTO' ? '1' : '9');
 
-      const endForm = separarEnderecoFiscal(
+      const endCliForm = separarEnderecoFiscal(
         modalEl.querySelector('#emitNfeCliLgr').value.trim(),
         modalEl.querySelector('#emitNfeCliNum').value.trim(),
         modalEl.querySelector('#emitNfeCliCompl')?.value.trim() || ''
       );
-      const bairro = modalEl.querySelector('#emitNfeCliBairro').value.trim();
-      const cidade = modalEl.querySelector('#emitNfeCliCidade').value.trim();
-      const uf = (modalEl.querySelector('#emitNfeCliUf').value.trim() || 'SP').toUpperCase();
-      const cep = modalEl.querySelector('#emitNfeCliCep').value.trim();
-      const enderecoCompleto = [
-        [endForm.logradouro, endForm.numero].filter(Boolean).join(', '),
-        endForm.complemento,
-        bairro,
-        [cidade, uf].filter(Boolean).join(' - '),
-        cep ? `CEP ${cep}` : ''
-      ].filter(Boolean).join(' · ');
 
-      const isProducao = (cfg.ambiente || 'producao') === 'producao';
-      const subtotalPrev = itensAtuais.reduce((s, it) => s + Number(((Number(it.quantidade) || 0) * (Number(it.valorUnitario) || 0)).toFixed(2)), 0);
+      const dataAgora = new Date();
+      const dataFormatada = dataAgora.toLocaleDateString('pt-BR') + ' ' + dataAgora.toLocaleTimeString('pt-BR');
+      const dataIso = dataAgora.toISOString();
+
+      let subtotalPrev = 0;
+      itensAtuais.forEach(it => subtotalPrev += (Number(it.quantidade) || 0) * (Number(it.valorUnitario) || 0));
       const descontoPrev = parseFloat(modalEl.querySelector('#emitNfeDesconto')?.value) || 0;
       const fretePrev = parseFloat(modalEl.querySelector('#emitNfeFrete')?.value) || 0;
       const totalPrev = Math.max(0, Number((subtotalPrev - descontoPrev + fretePrev).toFixed(2)));
+      const meioPagSelecionado = modalEl.querySelector('#emitNfeMeioPagamento')?.value || '17';
+      const faturaNumeroVal = modalEl.querySelector('#emitNfeFaturaNumero')?.value.trim() || 'PRÉVIA';
+      const transpNomeVal = modalEl.querySelector('#emitNfeTranspNome')?.value.trim() || '';
+      const modFreteVal = modalEl.querySelector('#emitNfeModalidadeFrete')?.value || (transpNomeVal ? '0' : '9');
+      const volQtdVal = parseInt(modalEl.querySelector('#emitNfeVolQtd')?.value, 10) || 1;
+      const volEspecieVal = (modalEl.querySelector('#emitNfeVolEspecie')?.value.trim() || 'CAIXAS').toUpperCase();
 
-      const linhasItensHtml = itensAtuais.map((it) => {
-        const q = Number(it.quantidade) || 0;
-        const vUnit = Number(it.valorUnitario) || 0;
-        const vTot = Number((q * vUnit).toFixed(2));
-        return `
-          <tr>
-            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: 600; color: #0f172a;">${esc(it.descricao)}</td>
-            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: center; font-family: var(--font-mono, monospace); font-size: 11.5px;">${esc(it.ncm)}</td>
-            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: center; font-family: var(--font-mono, monospace); font-size: 11.5px;">${esc(it.cfop)}</td>
-            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: 700;">${q}</td>
-            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right;">${formatarMoeda(vUnit)}</td>
-            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: 700; color: #0f172a;">${formatarMoeda(vTot)}</td>
-          </tr>
-        `;
-      }).join('');
+      const pedidoVinculadoId = selectPedido.value || null;
+      const pedObj = pedidoVinculadoId ? pedidosDisponiveis.find(x => x.id === pedidoVinculadoId) : null;
+      const isProducao = (cfg.ambiente || 'producao') === 'producao';
+
+      const nfePrevia = {
+        id: 'nfe_previa_' + Date.now(),
+        numero: '0',
+        serie: cfg.serie || '1',
+        modelo: '55',
+        chaveAcesso: 'PRÉ-VISUALIZAÇÃO (AGUARDANDO TRANSMISSÃO)',
+        protocolo: 'PRÉ-VISUALIZAÇÃO (AGUARDANDO TRANSMISSÃO)',
+        dataEmissao: dataFormatada,
+        dataEmissaoIso: dataIso,
+        dataSaida: dataFormatada,
+        statusSefaz: 'rascunho',
+        ambiente: cfg.ambiente || 'producao',
+        naturezaOperacao: modalEl.querySelector('#emitNfeNatOp').value,
+        cfop: itensAtuais[0]?.cfop || '5101',
+        pedidoId: pedidoVinculadoId,
+        pedidoNumero: pedObj ? pedObj.numero : null,
+        localEntrega: (pedObj && pedObj.enderecoEntrega?.diferente) ? JSON.parse(JSON.stringify(pedObj.enderecoEntrega)) : null,
+        aliquotaSimples: cfg.aliquotaSimplesNacional || 4.5,
+        cliente: {
+          nome: cliNome,
+          documento: cliDoc,
+          ie: ieFormVal,
+          indIEDest: indIeFormVal,
+          ibge: clienteIbge || '',
+          telefone: modalEl.querySelector('#emitNfeCliTel').value.trim(),
+          email: modalEl.querySelector('#emitNfeCliEmail').value.trim(),
+          endereco: {
+            logradouro: endCliForm.logradouro,
+            numero: endCliForm.numero,
+            complemento: endCliForm.complemento,
+            bairro: modalEl.querySelector('#emitNfeCliBairro').value.trim(),
+            cidade: modalEl.querySelector('#emitNfeCliCidade').value.trim(),
+            uf: (modalEl.querySelector('#emitNfeCliUf').value.trim() || 'SP').toUpperCase(),
+            cep: modalEl.querySelector('#emitNfeCliCep').value.trim(),
+            ibge: clienteIbge || ''
+          }
+        },
+        itens: JSON.parse(JSON.stringify(itensAtuais)),
+        meioPagamento: meioPagSelecionado,
+        formaPagamentoCodigo: meioPagSelecionado,
+        fatura: {
+          numero: faturaNumeroVal,
+          valorOriginal: subtotalPrev,
+          valorDesconto: descontoPrev,
+          valorLiquido: totalPrev
+        },
+        parcelas: JSON.parse(JSON.stringify(parcelasAtuais || [])),
+        totais: {
+          valorProdutos: subtotalPrev,
+          valorFrete: fretePrev,
+          valorDesconto: descontoPrev,
+          valorTotal: totalPrev,
+          valorImpostosSimples: totalPrev * ((cfg.aliquotaSimplesNacional || 4.5) / 100),
+          valorImpostosAproximados: totalPrev * 0.1345
+        },
+        transporte: {
+          modalidade: modFreteVal,
+          transportadoraNome: transpNomeVal || 'RETIRADA NO LOCAL / ENTREGA PRÓPRIA',
+          transportadoraCnpj: modalEl.querySelector('#emitNfeTranspCnpj')?.value.trim() || '',
+          transportadoraIe: modalEl.querySelector('#emitNfeTranspIe')?.value.trim() || '',
+          transportadoraEndereco: modalEl.querySelector('#emitNfeTranspEnd')?.value.trim() || '',
+          transportadoraCidade: modalEl.querySelector('#emitNfeTranspCidade')?.value.trim() || '',
+          transportadoraUf: (modalEl.querySelector('#emitNfeTranspUf')?.value.trim() || '').toUpperCase(),
+          placa: modalEl.querySelector('#emitNfeTranspPlaca')?.value.trim().toUpperCase() || '',
+          placaUf: (modalEl.querySelector('#emitNfeTranspPlacaUf')?.value.trim() || '').toUpperCase(),
+          antt: modalEl.querySelector('#emitNfeTranspAntt')?.value.trim() || '',
+          volumesQtd: volQtdVal,
+          volumesEspecie: volEspecieVal,
+          volumesMarca: modalEl.querySelector('#emitNfeVolMarca')?.value.trim().toUpperCase() || '',
+          volumesNumeracao: modalEl.querySelector('#emitNfeVolNum')?.value.trim() || '',
+          pesoBruto: parseFloat(modalEl.querySelector('#emitNfePesoBruto')?.value) || 0,
+          pesoLiquido: parseFloat(modalEl.querySelector('#emitNfePesoLiquido')?.value) || 0
+        },
+        informacoesComplementares: `NF-e emitida e autorizada pelo emissor Texfy ERP Têxtil. ${pedObj ? `Ref. Pedido #${pedObj.numero}` : ''}`
+      };
+
+      const danfePreviaHtml = gerarDanfeHtml(nfePrevia, emp);
 
       const previewModalEl = criarModalCamada(`
-        <div class="modal-overlay active" id="modalPreviaNfeOverlay" style="z-index: 20000010 !important; background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(3px);">
-          <div class="modal-box" style="max-width: 820px; width: 95%; max-height: 92vh; display: flex; flex-direction: column; border-radius: 14px; overflow: hidden; box-shadow: 0 25px 60px -12px rgba(0, 0, 0, 0.45);">
-            <div class="modal-header" style="background: #0f172a; color: #ffffff; padding: 16px 22px; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+        <div class="modal-overlay active" id="modalPreviaNfeOverlay" style="z-index: 20000010 !important; background: rgba(15, 23, 42, 0.78); backdrop-filter: blur(3px);">
+          <div class="modal-box" style="max-width: 1020px; width: 96%; max-height: 94vh; display: flex; flex-direction: column; border-radius: 14px; overflow: hidden; padding: 0; box-shadow: 0 25px 60px -12px rgba(0, 0, 0, 0.5);">
+            <div class="modal-header" style="background: #0f172a; color: #ffffff; padding: 14px 22px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0;">
               <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                 <span style="font-size: 18px;">📋</span>
                 <div class="modal-title" style="color: #ffffff; font-size: 16px; font-weight: 800; margin: 0;">Revisar NF-e antes de emitir</div>
@@ -32138,49 +32199,18 @@
               <button type="button" class="modal-close" id="btnFecharPreviaNfeX" style="color: #cbd5e1; background: none; border: none; font-size: 22px; cursor: pointer;">&times;</button>
             </div>
 
-            <div class="modal-body" style="padding: 18px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; background: #ffffff;">
-              <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px;">
-                <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #475569; margin-bottom: 6px; letter-spacing: 0.4px;">Destinatário</div>
-                <div style="font-size: 14px; font-weight: 800; color: #0f172a; margin-bottom: 4px;">${esc(cliNome)}</div>
-                <div style="font-size: 12.5px; color: #334155; display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 4px;">
-                  <span><strong>CNPJ/CPF:</strong> ${esc(cliDoc)}</span>
-                  <span><strong>IE:</strong> ${esc(ieTexto)}</span>
-                </div>
-                <div style="font-size: 12px; color: #475569;"><strong>Endereço:</strong> ${esc(enderecoCompleto || 'Não informado')}</div>
-              </div>
-
-              <div>
-                <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #475569; margin-bottom: 6px; letter-spacing: 0.4px;">Itens da NF-e (${itensAtuais.length} linha${itensAtuais.length === 1 ? '' : 's'})</div>
-                <div style="border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; overflow-x: auto;">
-                  <table style="width: 100%; border-collapse: collapse; font-size: 12.5px;">
-                    <thead>
-                      <tr style="background: #f1f5f9; color: #334155; text-align: left; font-size: 11px; text-transform: uppercase;">
-                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1;">Descrição</th>
-                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: center;">NCM</th>
-                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: center;">CFOP</th>
-                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: right;">Qtd</th>
-                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: right;">V. Unit.</th>
-                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: right;">Total</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${linhasItensHtml}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div style="background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 10px; padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end;">
-                <div style="font-size: 12.5px; color: #334155;">Subtotal dos Produtos: <strong>${formatarMoeda(subtotalPrev)}</strong></div>
-                ${descontoPrev > 0 ? `<div style="font-size: 12.5px; color: #b45309;">Desconto: <strong>- ${formatarMoeda(descontoPrev)}</strong></div>` : ''}
-                ${fretePrev > 0 ? `<div style="font-size: 12.5px; color: #0369a1;">Frete: <strong>+ ${formatarMoeda(fretePrev)}</strong></div>` : ''}
-                <div style="font-size: 16px; font-weight: 900; color: #166534; padding-top: 4px; border-top: 1px dashed #86efac;">
-                  Valor Total da NF-e: ${formatarMoeda(totalPrev)}
+            <div class="danfe-preview-wrapper" style="flex: 1; overflow: auto; padding: 20px 16px; background: #475569; position: relative;">
+              <div class="danfe-sheet-shadow" style="position: relative; margin: 0 auto;">
+                ${danfePreviaHtml}
+                <div style="position: absolute; inset: 0; pointer-events: none; display: flex; align-items: center; justify-content: center; overflow: hidden; z-index: 20;">
+                  <div style="transform: rotate(-32deg); font-size: 36px; font-weight: 900; letter-spacing: 3px; color: rgba(220, 38, 38, 0.14); border: 4px solid rgba(220, 38, 38, 0.14); padding: 14px 32px; border-radius: 12px; text-transform: uppercase; white-space: nowrap; user-select: none;">
+                    PRÉ-VISUALIZAÇÃO — SEM VALOR FISCAL
+                  </div>
                 </div>
               </div>
             </div>
 
-            <div class="modal-footer" style="padding: 14px 22px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 10px;">
+            <div class="modal-footer" style="padding: 14px 22px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 10px; flex-shrink: 0;">
               <button type="button" class="btn btn-secondary" id="btnVoltarCorrigirPreviaNfe">Voltar e Corrigir</button>
               <button type="button" class="btn btn-primary" id="btnConfirmarEmitirPreviaNfe" style="background: #047857; border-color: #047857; font-weight: 800;">
                 Confirmar e Emitir NF-e
