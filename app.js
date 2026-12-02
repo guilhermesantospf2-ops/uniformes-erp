@@ -31824,15 +31824,12 @@
       renderizarLinhasTabelaItens();
     });
 
-    // Transmissão Oficial para a SEFAZ
+    // Transmissão Oficial para a SEFAZ (com Modal de Pré-Visualização e Confirmação)
     const btnTransmitir = modalEl.querySelector('#btnTransmitirNfeSefaz');
-    btnTransmitir.addEventListener('click', async () => {
+
+    async function executarEmissaoNfeSefaz() {
       const cliNome = modalEl.querySelector('#emitNfeCliNome').value.trim();
       const cliDoc = modalEl.querySelector('#emitNfeCliDoc').value.trim();
-
-      if (!cliNome) return alert('Por favor, informe a Razão Social ou Nome do Cliente.');
-      if (!cliDoc) return alert('Por favor, informe o CNPJ ou CPF do Cliente.');
-      if (itensAtuais.length === 0) return alert('Adicione pelo menos 1 item na Nota Fiscal.');
 
       btnTransmitir.disabled = true;
       btnTransmitir.innerHTML = `
@@ -32074,6 +32071,164 @@
         btnTransmitir.textContent = 'Emitir & Transmitir NF-e (SEFAZ)';
         alert('Erro ao emitir Nota Fiscal: ' + err.message);
       }
+    }
+
+    function abrirModalPreviaEmissaoNfe() {
+      const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const cliNome = modalEl.querySelector('#emitNfeCliNome').value.trim();
+      const cliDoc = modalEl.querySelector('#emitNfeCliDoc').value.trim();
+      const cnpjVal = cliDoc.replace(/\D/g, '');
+      const ieVal = modalEl.querySelector('#emitNfeCliIe').value.trim() || 'ISENTO';
+      const indIeVal = modalEl.querySelector('#emitNfeCliIndIe')?.value ||
+        (cnpjVal.length === 14 && ieVal.replace(/\D/g, '').length > 0 && ieVal.toUpperCase() !== 'ISENTO' ? '1' : '9');
+      const ieTexto = indIeVal === '2'
+        ? 'Contribuinte Isento (2)'
+        : (indIeVal === '9' || ieVal.toUpperCase() === 'ISENTO' ? 'Não Contribuinte / Isento' : ieVal);
+
+      const endForm = separarEnderecoFiscal(
+        modalEl.querySelector('#emitNfeCliLgr').value.trim(),
+        modalEl.querySelector('#emitNfeCliNum').value.trim(),
+        modalEl.querySelector('#emitNfeCliCompl')?.value.trim() || ''
+      );
+      const bairro = modalEl.querySelector('#emitNfeCliBairro').value.trim();
+      const cidade = modalEl.querySelector('#emitNfeCliCidade').value.trim();
+      const uf = (modalEl.querySelector('#emitNfeCliUf').value.trim() || 'SP').toUpperCase();
+      const cep = modalEl.querySelector('#emitNfeCliCep').value.trim();
+      const enderecoCompleto = [
+        [endForm.logradouro, endForm.numero].filter(Boolean).join(', '),
+        endForm.complemento,
+        bairro,
+        [cidade, uf].filter(Boolean).join(' - '),
+        cep ? `CEP ${cep}` : ''
+      ].filter(Boolean).join(' · ');
+
+      const isProducao = (cfg.ambiente || 'producao') === 'producao';
+      const subtotalPrev = itensAtuais.reduce((s, it) => s + Number(((Number(it.quantidade) || 0) * (Number(it.valorUnitario) || 0)).toFixed(2)), 0);
+      const descontoPrev = parseFloat(modalEl.querySelector('#emitNfeDesconto')?.value) || 0;
+      const fretePrev = parseFloat(modalEl.querySelector('#emitNfeFrete')?.value) || 0;
+      const totalPrev = Math.max(0, Number((subtotalPrev - descontoPrev + fretePrev).toFixed(2)));
+
+      const linhasItensHtml = itensAtuais.map((it) => {
+        const q = Number(it.quantidade) || 0;
+        const vUnit = Number(it.valorUnitario) || 0;
+        const vTot = Number((q * vUnit).toFixed(2));
+        return `
+          <tr>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: 600; color: #0f172a;">${esc(it.descricao)}</td>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: center; font-family: var(--font-mono, monospace); font-size: 11.5px;">${esc(it.ncm)}</td>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: center; font-family: var(--font-mono, monospace); font-size: 11.5px;">${esc(it.cfop)}</td>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: 700;">${q}</td>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right;">${formatarMoeda(vUnit)}</td>
+            <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: right; font-weight: 700; color: #0f172a;">${formatarMoeda(vTot)}</td>
+          </tr>
+        `;
+      }).join('');
+
+      const previewModalEl = criarModalCamada(`
+        <div class="modal-overlay active" id="modalPreviaNfeOverlay" style="z-index: 20000010 !important; background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(3px);">
+          <div class="modal-box" style="max-width: 820px; width: 95%; max-height: 92vh; display: flex; flex-direction: column; border-radius: 14px; overflow: hidden; box-shadow: 0 25px 60px -12px rgba(0, 0, 0, 0.45);">
+            <div class="modal-header" style="background: #0f172a; color: #ffffff; padding: 16px 22px; display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <span style="font-size: 18px;">📋</span>
+                <div class="modal-title" style="color: #ffffff; font-size: 16px; font-weight: 800; margin: 0;">Revisar NF-e antes de emitir</div>
+                <span style="padding: 3px 10px; border-radius: 9999px; font-size: 11px; font-weight: 800; letter-spacing: 0.4px; ${isProducao ? 'background: #dc2626; color: #ffffff;' : 'background: #f59e0b; color: #0f172a;'}">
+                  ${isProducao ? 'PRODUÇÃO' : 'HOMOLOGAÇÃO / TESTE'}
+                </span>
+              </div>
+              <button type="button" class="modal-close" id="btnFecharPreviaNfeX" style="color: #cbd5e1; background: none; border: none; font-size: 22px; cursor: pointer;">&times;</button>
+            </div>
+
+            <div class="modal-body" style="padding: 18px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; background: #ffffff;">
+              <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px;">
+                <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #475569; margin-bottom: 6px; letter-spacing: 0.4px;">Destinatário</div>
+                <div style="font-size: 14px; font-weight: 800; color: #0f172a; margin-bottom: 4px;">${esc(cliNome)}</div>
+                <div style="font-size: 12.5px; color: #334155; display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 4px;">
+                  <span><strong>CNPJ/CPF:</strong> ${esc(cliDoc)}</span>
+                  <span><strong>IE:</strong> ${esc(ieTexto)}</span>
+                </div>
+                <div style="font-size: 12px; color: #475569;"><strong>Endereço:</strong> ${esc(enderecoCompleto || 'Não informado')}</div>
+              </div>
+
+              <div>
+                <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #475569; margin-bottom: 6px; letter-spacing: 0.4px;">Itens da NF-e (${itensAtuais.length} linha${itensAtuais.length === 1 ? '' : 's'})</div>
+                <div style="border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; overflow-x: auto;">
+                  <table style="width: 100%; border-collapse: collapse; font-size: 12.5px;">
+                    <thead>
+                      <tr style="background: #f1f5f9; color: #334155; text-align: left; font-size: 11px; text-transform: uppercase;">
+                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1;">Descrição</th>
+                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: center;">NCM</th>
+                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: center;">CFOP</th>
+                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: right;">Qtd</th>
+                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: right;">V. Unit.</th>
+                        <th style="padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: right;">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${linhasItensHtml}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div style="background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 10px; padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end;">
+                <div style="font-size: 12.5px; color: #334155;">Subtotal dos Produtos: <strong>${formatarMoeda(subtotalPrev)}</strong></div>
+                ${descontoPrev > 0 ? `<div style="font-size: 12.5px; color: #b45309;">Desconto: <strong>- ${formatarMoeda(descontoPrev)}</strong></div>` : ''}
+                ${fretePrev > 0 ? `<div style="font-size: 12.5px; color: #0369a1;">Frete: <strong>+ ${formatarMoeda(fretePrev)}</strong></div>` : ''}
+                <div style="font-size: 16px; font-weight: 900; color: #166534; padding-top: 4px; border-top: 1px dashed #86efac;">
+                  Valor Total da NF-e: ${formatarMoeda(totalPrev)}
+                </div>
+              </div>
+            </div>
+
+            <div class="modal-footer" style="padding: 14px 22px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 10px;">
+              <button type="button" class="btn btn-secondary" id="btnVoltarCorrigirPreviaNfe">Voltar e Corrigir</button>
+              <button type="button" class="btn btn-primary" id="btnConfirmarEmitirPreviaNfe" style="background: #047857; border-color: #047857; font-weight: 800;">
+                Confirmar e Emitir NF-e
+              </button>
+            </div>
+          </div>
+        </div>
+      `, { zIndex: 20000010 });
+
+      const btnVoltar = previewModalEl.querySelector('#btnVoltarCorrigirPreviaNfe');
+      const btnFecharX = previewModalEl.querySelector('#btnFecharPreviaNfeX');
+      const btnConfirmar = previewModalEl.querySelector('#btnConfirmarEmitirPreviaNfe');
+      let emitindoPrevia = false;
+
+      const fecharPrevia = () => {
+        if (emitindoPrevia) return;
+        fecharModal(previewModalEl);
+      };
+
+      btnVoltar?.addEventListener('click', fecharPrevia);
+      btnFecharX?.addEventListener('click', fecharPrevia);
+
+      btnConfirmar?.addEventListener('click', async () => {
+        if (emitindoPrevia) return;
+        emitindoPrevia = true;
+        btnConfirmar.disabled = true;
+        btnConfirmar.textContent = 'Emitindo NF-e...';
+        if (btnVoltar) btnVoltar.disabled = true;
+        if (btnFecharX) btnFecharX.disabled = true;
+
+        try {
+          await executarEmissaoNfeSefaz();
+        } finally {
+          emitindoPrevia = false;
+          fecharModal(previewModalEl);
+        }
+      });
+    }
+
+    btnTransmitir.addEventListener('click', () => {
+      const cliNome = modalEl.querySelector('#emitNfeCliNome').value.trim();
+      const cliDoc = modalEl.querySelector('#emitNfeCliDoc').value.trim();
+
+      if (!cliNome) return alert('Por favor, informe a Razão Social ou Nome do Cliente.');
+      if (!cliDoc) return alert('Por favor, informe o CNPJ ou CPF do Cliente.');
+      if (itensAtuais.length === 0) return alert('Adicione pelo menos 1 item na Nota Fiscal.');
+
+      abrirModalPreviaEmissaoNfe();
     });
   }
 
