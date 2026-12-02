@@ -16,6 +16,13 @@
            (window.location && window.location.pathname && (window.location.pathname.includes('/demo') || window.location.pathname.includes('demo.html')));
   }
 
+  function isSandboxIaAtivo() {
+    return typeof window !== 'undefined' &&
+           window.location &&
+           window.location.hostname === 'localhost' &&
+           window.location.port === '8081';
+  }
+
   // Configuração Padrão Inicial Genérica (Sem dados de nenhum cliente real)
   const EMPRESA_PADRAO = {
     razaoSocial: "Texfy Confecções e Uniformes Industriais Ltda",
@@ -146,6 +153,22 @@
       if (token) {
         sessionStorage.setItem('TEXFY_ERP_SESSION_TOKEN', token);
         localStorage.setItem('TEXFY_ERP_SESSION_TOKEN', token);
+        // Mantém o sessionToken sincronizado dentro dos objetos de sessão persistente
+        ['TEXFY_ERP_AUTH_USER', 'TEXFY_ERP_PERSISTENT_SESSION'].forEach((k) => {
+          try {
+            const rawSess = (k === 'TEXFY_ERP_AUTH_USER' ? sessionStorage.getItem(k) : localStorage.getItem(k));
+            if (rawSess) {
+              const parsed = JSON.parse(rawSess);
+              if (parsed && typeof parsed === 'object') {
+                parsed.sessionToken = token;
+                parsed.salvoEm = Date.now();
+                const serialized = JSON.stringify(parsed);
+                sessionStorage.setItem('TEXFY_ERP_AUTH_USER', serialized);
+                localStorage.setItem('TEXFY_ERP_PERSISTENT_SESSION', serialized);
+              }
+            }
+          } catch (eSyncTok) {}
+        });
       } else {
         sessionStorage.removeItem('TEXFY_ERP_SESSION_TOKEN');
         localStorage.removeItem('TEXFY_ERP_SESSION_TOKEN');
@@ -716,12 +739,10 @@ create policy "Acesso seguro atalhos confeccao"
         }
       });
 
-      // Escuta eventos de login/logout explícitos
+      // Não permite que eventos internos do SDK do Supabase (persistSession: false) derrubem a sessão assinada do gateway
       supabaseClient.auth.onAuthStateChange((event, session) => {
-        if (event === 'SIGNED_IN' && session && session.user) {
+        if (event === 'SIGNED_IN' && session && session.user && !obterTokenSessao()) {
           definirUsuarioLogado(session.user);
-        } else if (event === 'SIGNED_OUT') {
-          definirUsuarioLogado(null);
         }
         atualizarStatusNuvem();
       });
@@ -823,9 +844,12 @@ create policy "Acesso seguro atalhos confeccao"
     try {
       // 1. Busca em sessionStorage (sessão da aba ativa)
       let raw = sessionStorage.getItem(STORAGE_KEY_AUTH_USER);
-      // 2. Se a aba acabou de ser aberta, restaura da sessão persistente protegida de localStorage
+      // 2. Se a aba acabou de ser aberta ou foi descartada durante a noite, restaura da sessão persistente de localStorage
       if (!raw) {
         raw = localStorage.getItem('TEXFY_ERP_PERSISTENT_SESSION');
+        if (raw) {
+          try { sessionStorage.setItem(STORAGE_KEY_AUTH_USER, raw); } catch (eRestore) {}
+        }
       }
       if (raw) {
         const sessao = JSON.parse(raw);
@@ -955,12 +979,12 @@ create policy "Acesso seguro atalhos confeccao"
   }
 
   async function fazerLogin(email, senha) {
-    let cleanEmail = (email || '').toLowerCase().trim();
+    let cleanEmail = String(email || '').trim().toLowerCase();
     cleanEmail = cleanEmail
       .replace(/@(gmail|hotmail|outlook|yahoo)\.co[rn]$/i, '@$1.com')
       .replace(/@(gmail|hotmail|outlook|yahoo)\.com\.b[rn]$/i, '@$1.com.br');
 
-    const senhaStr = senha || '';
+    const senhaStr = String(senha || '');
 
     if (!cleanEmail || !senhaStr) {
       return { sucesso: false, erro: 'Por favor, informe seu e-mail e senha de acesso.' };
@@ -1024,6 +1048,7 @@ create policy "Acesso seguro atalhos confeccao"
           return {
             sucesso: false,
             statusHttp: resp.status,
+            codigo: resData?.codigo || 'server_error',
             erro: resData?.erro || `Erro temporário no servidor de autenticação (HTTP ${resp.status}). Tente novamente em instantes.`
           };
         }
@@ -1031,14 +1056,33 @@ create policy "Acesso seguro atalhos confeccao"
           return {
             sucesso: false,
             statusHttp: 429,
+            codigo: resData?.codigo || 'rate_limit_exceeded',
             erro: resData?.erro || 'Muitas tentativas seguidas. Aguarde alguns minutos por segurança.'
+          };
+        }
+        if (resp.status === 403) {
+          return {
+            sucesso: false,
+            statusHttp: 403,
+            codigo: resData?.codigo || 'forbidden',
+            bloqueado: Boolean(resData?.bloqueado),
+            erro: resData?.erro || 'Seu acesso está bloqueado ou inativo. Entre em contato com o suporte.'
+          };
+        }
+        if (resp.status === 401) {
+          return {
+            sucesso: false,
+            statusHttp: 401,
+            codigo: resData?.codigo || 'invalid_credentials',
+            erro: resData?.erro || 'E-mail ou senha incorretos.'
           };
         }
         return {
           sucesso: false,
           statusHttp: resp.status,
+          codigo: resData?.codigo || 'http_error',
           bloqueado: Boolean(resData?.bloqueado),
-          erro: resData?.erro || 'E-mail ou senha incorretos.'
+          erro: resData?.erro || `Falha na autenticação (HTTP ${resp.status}). Tente novamente.`
         };
       }
       if (resp && resp.status === 404 && isAmbienteLocalhost()) {
@@ -1369,6 +1413,10 @@ create policy "Acesso seguro atalhos confeccao"
 
   async function carregarBancoTenant(onSucesso) {
     if (isModoDemo()) return null;
+    if (isSandboxIaAtivo() && localStorage.getItem('TEXFY_SANDBOX_IA_ATIVO') === '1') {
+      console.log('[SANDBOX IA] Carga remota ignorada para preservar dados fictícios locais.');
+      return null;
+    }
     const tenantId = obterTenantId();
     if (!tenantId) return null;
     if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) {
@@ -1402,6 +1450,9 @@ create policy "Acesso seguro atalhos confeccao"
           return null;
         }
         const resData = await resp.json();
+        if (resData && resData.sessionToken) {
+          salvarTokenSessao(resData.sessionToken);
+        }
         if (resData && resData.sucesso && resData.found && resData.db) {
           if (resData.empresa) salvarEmpresaConfig(resData.empresa);
           if (resData.perfilAssinado) definirPerfilAtivo(resData.perfilAssinado);
@@ -1939,6 +1990,11 @@ create policy "Acesso seguro atalhos confeccao"
   }
 
   async function executarPushGateway(dbAtual, contextoLog) {
+    if (isSandboxIaAtivo()) {
+      console.log('[SANDBOX IA] Sync bloqueado');
+      atualizarStatusNuvem();
+      return { sucesso: false, sandboxBloqueado: true, erro: 'Sync bloqueado no modo Sandbox IA (localhost:8081).' };
+    }
     const tenantId = obterTenantId();
     const sessionToken = await garantirTokenSessao();
     if (!sessionToken) {
@@ -2010,6 +2066,9 @@ create policy "Acesso seguro atalhos confeccao"
         registrarFalhaSync(resp.status, msgInesp, dbAtual, payloadBytes);
         return { sucesso: false, status: resp.status, payloadBytes, erro: msgInesp };
       }
+      if (resData.sessionToken) {
+        salvarTokenSessao(resData.sessionToken);
+      }
 
       ultimaAtualizacaoRemota = Number(resData.ultima_atualizacao_ms) || Date.now();
       ultimoDbPendente = null;
@@ -2034,6 +2093,11 @@ create policy "Acesso seguro atalhos confeccao"
     if (syncDebounceTimer) {
       clearTimeout(syncDebounceTimer);
       syncDebounceTimer = null;
+    }
+    if (isSandboxIaAtivo()) {
+      console.log('[SANDBOX IA] Sync bloqueado');
+      atualizarStatusNuvem();
+      return { sucesso: false, sandboxBloqueado: true };
     }
     if (isModoDemo()) {
       atualizarStatusNuvem();
@@ -2095,6 +2159,11 @@ create policy "Acesso seguro atalhos confeccao"
 
   // --- SINCRONIZAÇÃO EM NUVEM (DEBOUNCE 1.2s COM GUARDA ANTI-PERDA DE DADOS) ---
   function sincronizarComNuvem(dbAtual) {
+    if (isSandboxIaAtivo()) {
+      console.log('[SANDBOX IA] Sync bloqueado');
+      atualizarStatusNuvem();
+      return;
+    }
     if (isModoDemo()) {
       atualizarStatusNuvem();
       return;
@@ -2189,13 +2258,17 @@ create policy "Acesso seguro atalhos confeccao"
       }
       if (!verResp || !verResp.ok) return false;
       const verData = await verResp.json();
+      if (verData && verData.sessionToken) {
+        salvarTokenSessao(verData.sessionToken);
+      }
       if (!verData || !verData.sucesso || !verData.found) return false;
       const tsRemoto = Number(verData.ultima_atualizacao_ms) || 0;
       if (tsRemoto > (ultimaAtualizacaoRemota + 500)) {
+        const tokAtual = obterTokenSessao() || sTok;
         const loadResp = await fetch('/api/erp-security', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Texfy-Token': sTok },
-          body: JSON.stringify({ action: 'load_tenant', sessionToken: sTok })
+          headers: { 'Content-Type': 'application/json', 'X-Texfy-Token': tokAtual },
+          body: JSON.stringify({ action: 'load_tenant', sessionToken: tokAtual })
         });
         if (loadResp && loadResp.status === 401) {
           tratarSessaoExpiradaPreservandoDados(false);
@@ -2203,6 +2276,9 @@ create policy "Acesso seguro atalhos confeccao"
         }
         if (loadResp && loadResp.ok) {
           const loadData = await loadResp.json();
+          if (loadData && loadData.sessionToken) {
+            salvarTokenSessao(loadData.sessionToken);
+          }
           if (loadData && loadData.sucesso && loadData.found && loadData.db) {
             ultimaAtualizacaoRemota = Number(loadData.ultima_atualizacao_ms) || tsRemoto || Date.now();
             if (typeof realtimeCallbackRegistrado === 'function') {
@@ -2292,6 +2368,9 @@ create policy "Acesso seguro atalhos confeccao"
         if (!r || !r.ok) return null;
         return r.json();
       }).then(resData => {
+        if (resData && resData.sessionToken) {
+          salvarTokenSessao(resData.sessionToken);
+        }
         if (resData && resData.sucesso && resData.found && resData.db) {
           if (resData.ultima_atualizacao_ms > (ultimaAtualizacaoRemota + 500)) {
             ultimaAtualizacaoRemota = resData.ultima_atualizacao_ms;
@@ -2780,7 +2859,9 @@ create policy "Acesso seguro atalhos confeccao"
       criado_em: new Date().toISOString()
     };
 
-    if (!isModoDemo() && supabaseClient && empresaId && empresaId !== 'local_default') {
+    if (isSandboxIaAtivo()) {
+      console.log('[SANDBOX IA] Sync bloqueado');
+    } else if (!isModoDemo() && supabaseClient && empresaId && empresaId !== 'local_default') {
       try {
         const { data, error } = await supabaseClient
           .from('erp_atalhos_confeccao')
@@ -2809,7 +2890,9 @@ create policy "Acesso seguro atalhos confeccao"
     const filtrados = atuais.filter(a => String(a.id) !== String(atalhoId));
     salvarAtalhosConfeccaoLocal(filtrados, empresaId);
 
-    if (!isModoDemo() && supabaseClient && empresaId && empresaId !== 'local_default') {
+    if (isSandboxIaAtivo()) {
+      console.log('[SANDBOX IA] Sync bloqueado');
+    } else if (!isModoDemo() && supabaseClient && empresaId && empresaId !== 'local_default') {
       try {
         await supabaseClient
           .from('erp_atalhos_confeccao')
@@ -2855,6 +2938,7 @@ create policy "Acesso seguro atalhos confeccao"
     fazerLogout,
     carregarBancoTenant,
     // Estado Geral da Nuvem
+    isSandboxIaAtivo,
     obterProvedorAtivo,
     isNuvemAtiva,
     obterEstadoSyncNuvem,

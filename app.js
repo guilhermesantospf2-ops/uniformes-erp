@@ -1790,7 +1790,7 @@
           <form id="gateFormLogin" style="display: flex; flex-direction: column; gap: 14px;">
             <div class="form-group" style="margin: 0;">
               <label class="form-label" style="font-weight: 700; color: #1e293b;">E-mail Cadastrado na Compra:</label>
-              <input type="email" id="gateLoginEmail" class="form-control" placeholder="ex: contato@suaconfeccao.com.br" value="${emailInicial}" required style="font-size: 13.5px; padding: 10px 12px;">
+              <input type="email" id="gateLoginEmail" class="form-control" placeholder="ex: contato@suaconfeccao.com.br" value="${emailInicial}" autocomplete="username" required style="font-size: 13.5px; padding: 10px 12px;">
             </div>
 
             <div class="form-group" style="margin: 0;">
@@ -1799,8 +1799,8 @@
                 <a href="javascript:void(0)" id="gateLinkEsqueciSenha" style="font-size: 11px; color: #0284c7; font-weight: 600; text-decoration: underline;">Esqueceu a senha?</a>
               </div>
               <div style="position: relative;">
-                <input type="password" id="gateLoginSenha" class="form-control" placeholder="Digite sua senha de acesso" required style="font-size: 13.5px; padding: 10px 40px 10px 12px;">
-                <button type="button" id="btnToggleSenhaGateLogin" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: #94a3b8; font-size: 13px;" title="Ver ou ocultar senha">👁️</button>
+                <input type="password" id="gateLoginSenha" class="form-control" placeholder="Digite sua senha de acesso" autocomplete="current-password" required style="font-size: 13.5px; padding: 10px 40px 10px 12px;">
+                <button type="button" id="btnToggleSenhaGateLogin" aria-label="Mostrar ou ocultar senha" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: #94a3b8; font-size: 13px;" title="Ver ou ocultar senha">👁️</button>
               </div>
             </div>
 
@@ -1862,14 +1862,14 @@
 
             <div class="form-group" style="margin: 0;">
               <label class="form-label" style="font-weight: 700; color: #1e293b;">E-mail Comercial (Login):</label>
-              <input type="email" id="gateCadEmail" class="form-control" placeholder="contato@suaconfeccao.com.br" required style="font-size: 13px; padding: 9px 12px;">
+              <input type="email" id="gateCadEmail" class="form-control" placeholder="contato@suaconfeccao.com.br" autocomplete="email" required style="font-size: 13px; padding: 9px 12px;">
             </div>
 
             <div class="form-group" style="margin: 0;">
               <label class="form-label" style="font-weight: 700; color: #1e293b;">Crie uma Senha Forte:</label>
               <div style="position: relative;">
-                <input type="password" id="gateCadSenha" class="form-control" placeholder="Crie sua senha segura" required style="font-size: 13px; padding: 9px 38px 9px 12px;">
-                <button type="button" id="btnToggleSenhaGateCad" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: #94a3b8; font-size: 13px;" title="Ver ou ocultar senha">👁️</button>
+                <input type="password" id="gateCadSenha" class="form-control" placeholder="Crie sua senha segura" autocomplete="new-password" required style="font-size: 13px; padding: 9px 38px 9px 12px;">
+                <button type="button" id="btnToggleSenhaGateCad" aria-label="Mostrar ou ocultar senha" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: #94a3b8; font-size: 13px;" title="Ver ou ocultar senha">👁️</button>
               </div>
 
               <!-- Checklist Visual Interativo de Senha Forte -->
@@ -1976,6 +1976,31 @@
     const chkLembrarEmail = gatekeeper.querySelector('#gateChkLembrarEmail');
     const linkIrAtivacao = gatekeeper.querySelector('#gateLinkIrParaAtivacao');
     const linkVoltarLogin = gatekeeper.querySelector('#gateLinkVoltarParaLogin');
+    const btnToggleL = gatekeeper.querySelector('#btnToggleSenhaGateLogin');
+    const btnToggleC = gatekeeper.querySelector('#btnToggleSenhaGateCad');
+
+    // Toggles de ver senha
+    btnToggleL?.addEventListener('click', () => {
+      if (!inpSenhaLogin) return;
+      if (inpSenhaLogin.type === 'password') {
+        inpSenhaLogin.type = 'text';
+        btnToggleL.textContent = '🔒';
+      } else {
+        inpSenhaLogin.type = 'password';
+        btnToggleL.textContent = '👁️';
+      }
+    });
+
+    btnToggleC?.addEventListener('click', () => {
+      if (!inpSenhaCad) return;
+      if (inpSenhaCad.type === 'password') {
+        inpSenhaCad.type = 'text';
+        btnToggleC.textContent = '🔒';
+      } else {
+        inpSenhaCad.type = 'password';
+        btnToggleC.textContent = '👁️';
+      }
+    });
 
     linkIrAtivacao?.addEventListener('click', () => {
       if (inpSenhaLogin) {
@@ -2026,29 +2051,6 @@
     } else {
       setTimeout(() => gatekeeper.querySelector('#gateLoginEmail')?.focus(), 150);
     }
-
-    // Toggles de ver senha
-    const btnToggleL = gatekeeper.querySelector('#btnToggleSenhaGateLogin');
-    btnToggleL?.addEventListener('click', () => {
-      if (inpSenhaLogin.type === 'password') {
-        inpSenhaLogin.type = 'text';
-        btnToggleL.textContent = '🔒';
-      } else {
-        inpSenhaLogin.type = 'password';
-        btnToggleL.textContent = '👁️';
-      }
-    });
-
-    const btnToggleC = gatekeeper.querySelector('#btnToggleSenhaGateCad');
-    btnToggleC?.addEventListener('click', () => {
-      if (inpSenhaCad.type === 'password') {
-        inpSenhaCad.type = 'text';
-        btnToggleC.textContent = '🔒';
-      } else {
-        inpSenhaCad.type = 'password';
-        btnToggleC.textContent = '👁️';
-      }
-    });
 
     // Máscara WhatsApp
     const inpWhats = gatekeeper.querySelector('#gateCadWhatsapp');
@@ -2121,7 +2123,7 @@
     // SUBMIT LOGIN
     const inpLoginEmail = gatekeeper.querySelector('#gateLoginEmail');
     inpLoginEmail?.addEventListener('blur', (e) => {
-      let val = (e.target.value || '').trim();
+      let val = (e.target.value || '').trim().toLowerCase();
       val = val.replace(/@(gmail|hotmail|outlook|yahoo)\.co[rn]$/i, '@$1.com')
         .replace(/@(gmail|hotmail|outlook|yahoo)\.com\.b[rn]$/i, '@$1.com.br');
       e.target.value = val;
@@ -2129,7 +2131,7 @@
 
     formLogin?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      let email = gatekeeper.querySelector('#gateLoginEmail').value.trim();
+      let email = gatekeeper.querySelector('#gateLoginEmail').value.trim().toLowerCase();
       email = email.replace(/@(gmail|hotmail|outlook|yahoo)\.co[rn]$/i, '@$1.com')
         .replace(/@(gmail|hotmail|outlook|yahoo)\.com\.b[rn]$/i, '@$1.com.br');
       gatekeeper.querySelector('#gateLoginEmail').value = email;
@@ -2185,8 +2187,12 @@
               mostrarToast('E-mail de confirmação reenviado! Verifique sua caixa de entrada.', 'green');
             });
           } else {
-            mostrarAlertaGate(res.erro || 'E-mail ou senha incorretos.', 'error');
-            inpSenhaLogin.focus();
+            const isInvalidCreds401 = res.statusHttp === 401 || res.codigo === 'invalid_credentials';
+            const msgErro = res.erro || (isInvalidCreds401
+              ? 'E-mail ou senha incorretos.'
+              : 'Não foi possível concluir o login no momento (erro de servidor ou rede). Tente novamente.');
+            mostrarAlertaGate(msgErro, 'error');
+            if (isInvalidCreds401) inpSenhaLogin.focus();
           }
         }
       } catch (errSubmit) {

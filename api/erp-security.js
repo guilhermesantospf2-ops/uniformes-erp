@@ -79,18 +79,49 @@ function signSessionToken(payload) {
   return `${base64Payload}.${signature}`;
 }
 
-function verifySessionToken(token) {
-  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+function verifySessionTokenDetailed(token) {
+  if (!token || typeof token !== 'string') return { valid: false, reason: 'missing_token' };
+  if (!token.includes('.')) return { valid: false, reason: 'malformed_token' };
   try {
     const [base64Payload, signature] = token.split('.');
     const expectedSig = crypto.createHmac('sha256', JWT_SECRET).update(base64Payload).digest('base64url');
-    if (signature !== expectedSig) return null;
+    if (!safeEqual(signature, expectedSig)) return { valid: false, reason: 'invalid_signature' };
     const payload = JSON.parse(Buffer.from(base64Payload, 'base64url').toString('utf-8'));
-    if (!payload || !payload.exp || Date.now() > payload.exp) return null;
-    return payload;
+    if (!payload || !payload.exp) return { valid: false, reason: 'missing_exp' };
+    if (Date.now() > payload.exp) return { valid: false, reason: 'expired_token', exp: payload.exp };
+    return { valid: true, payload };
   } catch (e) {
-    return null;
+    return { valid: false, reason: 'parse_error' };
   }
+}
+
+function verifySessionToken(token) {
+  const res = verifySessionTokenDetailed(token);
+  return res.valid ? res.payload : null;
+}
+
+// Renova automaticamente o token de 30 dias quando já se passaram mais de 6h desde a emissão (sliding session)
+function maybeRefreshSessionToken(tokenPayload) {
+  if (!tokenPayload || !tokenPayload.tenant_id) return null;
+  const ageMs = Date.now() - (Number(tokenPayload.iat) || 0);
+  if (ageMs < 6 * 60 * 60 * 1000) return null;
+  return signSessionToken({
+    tenant_id: tokenPayload.tenant_id,
+    email: tokenPayload.email || '',
+    perfil: tokenPayload.perfil || 'dono',
+    role: tokenPayload.role || undefined,
+    colaboradorId: tokenPayload.colaboradorId || undefined,
+    precisaTrocarSenha: tokenPayload.precisaTrocarSenha === true ? true : undefined
+  });
+}
+
+function verificarSenhaComHash(salt, expectedHash, senhaInformada) {
+  if (!salt || !expectedHash || !senhaInformada) return false;
+  const s = String(senhaInformada);
+  if (sha256(salt + ':' + s) === expectedHash) return true;
+  const sTrim = s.trim();
+  if (sTrim && sTrim !== s && sha256(salt + ':' + sTrim) === expectedHash) return true;
+  return false;
 }
 
 // Remove hashes e salts antes de enviar dados para o navegador
@@ -159,50 +190,68 @@ async function sbFetch(path, options = {}) {
 
 // Localiza o tenant de forma resiliente tanto para contas novas (tenant_texfy_) quanto legadas (tenant_bravvi_) e erp_subscriptions
 async function findTenantRowByEmail(cleanEmail) {
-  const clean = (cleanEmail || '').toLowerCase().trim();
-  if (!clean) return { tenantRow: null, tenantId: '' };
+  const clean = (cleanEmail || '').trim().toLowerCase();
+  if (!clean) return { tenantRow: null, tenantId: '', dbError: false };
 
   // 1. Tenta tenant_id moderno (tenant_texfy_)
   const modernId = getTenantIdByEmail(clean);
-  let { data: rows } = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(modernId)}&select=tenant_id,empresa,db`);
-  if (Array.isArray(rows) && rows.length > 0 && rows[0].empresa) {
-    return { tenantRow: rows[0], tenantId: modernId };
+  const modernRes = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(modernId)}&select=tenant_id,empresa,db`);
+  if (!modernRes.ok) {
+    return { tenantRow: null, tenantId: modernId, dbError: true, dbStatus: modernRes.status, dbStep: 'modern_id' };
+  }
+  if (Array.isArray(modernRes.data) && modernRes.data.length > 0 && modernRes.data[0].empresa) {
+    return { tenantRow: modernRes.data[0], tenantId: modernId, dbError: false };
   }
 
   // 2. Tenta tenant_id legado (tenant_bravvi_)
   const legacyHash = sha256('tenant_bravvi_' + clean);
   const legacyId = 'tenant_' + legacyHash.substring(0, 24);
-  let { data: legRows } = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(legacyId)}&select=tenant_id,empresa,db`);
-  if (Array.isArray(legRows) && legRows.length > 0 && legRows[0].empresa) {
-    return { tenantRow: legRows[0], tenantId: legacyId };
+  const legRes = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(legacyId)}&select=tenant_id,empresa,db`);
+  if (!legRes.ok) {
+    return { tenantRow: null, tenantId: legacyId, dbError: true, dbStatus: legRes.status, dbStep: 'legacy_id' };
+  }
+  if (Array.isArray(legRes.data) && legRes.data.length > 0 && legRes.data[0].empresa) {
+    return { tenantRow: legRes.data[0], tenantId: legacyId, dbError: false };
   }
 
-  // 3. Busca vínculo direto em erp_subscriptions por e-mail
-  const { data: subRows } = await sbFetch(`erp_subscriptions?email=eq.${encodeURIComponent(clean)}&select=tenant_id`);
-  if (Array.isArray(subRows) && subRows.length > 0 && subRows[0].tenant_id) {
-    const subTenantId = subRows[0].tenant_id;
-    let { data: sRows } = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(subTenantId)}&select=tenant_id,empresa,db`);
-    if (Array.isArray(sRows) && sRows.length > 0) {
-      return { tenantRow: sRows[0], tenantId: subTenantId };
+  // 3. Busca vínculo direto em erp_subscriptions por e-mail (case-insensitive)
+  const cleanIlike = clean.replace(/[%_]/g, '\\$&');
+  const subRes = await sbFetch(`erp_subscriptions?email=ilike.${encodeURIComponent(cleanIlike)}&select=tenant_id`);
+  if (!subRes.ok) {
+    return { tenantRow: null, tenantId: modernId, dbError: true, dbStatus: subRes.status, dbStep: 'subscriptions' };
+  }
+  if (Array.isArray(subRes.data) && subRes.data.length > 0 && subRes.data[0].tenant_id) {
+    const subTenantId = subRes.data[0].tenant_id;
+    const sRes = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(subTenantId)}&select=tenant_id,empresa,db`);
+    if (!sRes.ok) {
+      return { tenantRow: null, tenantId: subTenantId, dbError: true, dbStatus: sRes.status, dbStep: 'sub_tenant' };
     }
-    return { tenantRow: null, tenantId: subTenantId };
+    if (Array.isArray(sRes.data) && sRes.data.length > 0) {
+      return { tenantRow: sRes.data[0], tenantId: subTenantId, dbError: false };
+    }
+    return { tenantRow: null, tenantId: subTenantId, dbError: false };
   }
 
   // 4. Busca case-insensitive por empresa->>email e fallback em empresa->auth->>email no erp_tenants
-  const cleanIlike = clean.replace(/[%_]/g, '\\$&');
-  const { data: empRows } = await sbFetch(`erp_tenants?empresa->>email=ilike.${encodeURIComponent(cleanIlike)}&select=tenant_id,empresa,db`);
-  if (Array.isArray(empRows) && empRows.length > 0) {
-    const matchEmp = empRows.find(r => (r.empresa?.email || '').toLowerCase().trim() === clean) || empRows[0];
-    return { tenantRow: matchEmp, tenantId: matchEmp.tenant_id };
+  const empRes = await sbFetch(`erp_tenants?empresa->>email=ilike.${encodeURIComponent(cleanIlike)}&select=tenant_id,empresa,db`);
+  if (!empRes.ok) {
+    return { tenantRow: null, tenantId: modernId, dbError: true, dbStatus: empRes.status, dbStep: 'empresa_email' };
+  }
+  if (Array.isArray(empRes.data) && empRes.data.length > 0) {
+    const matchEmp = empRes.data.find(r => (r.empresa?.email || '').toLowerCase().trim() === clean) || empRes.data[0];
+    return { tenantRow: matchEmp, tenantId: matchEmp.tenant_id, dbError: false };
   }
 
-  const { data: authRows } = await sbFetch(`erp_tenants?empresa->auth->>email=ilike.${encodeURIComponent(cleanIlike)}&select=tenant_id,empresa,db`);
-  if (Array.isArray(authRows) && authRows.length > 0) {
-    const matchAuth = authRows.find(r => (r.empresa?.auth?.email || '').toLowerCase().trim() === clean) || authRows[0];
-    return { tenantRow: matchAuth, tenantId: matchAuth.tenant_id };
+  const authRes = await sbFetch(`erp_tenants?empresa->auth->>email=ilike.${encodeURIComponent(cleanIlike)}&select=tenant_id,empresa,db`);
+  if (!authRes.ok) {
+    return { tenantRow: null, tenantId: modernId, dbError: true, dbStatus: authRes.status, dbStep: 'auth_email' };
+  }
+  if (Array.isArray(authRes.data) && authRes.data.length > 0) {
+    const matchAuth = authRes.data.find(r => (r.empresa?.auth?.email || '').toLowerCase().trim() === clean) || authRes.data[0];
+    return { tenantRow: matchAuth, tenantId: matchAuth.tenant_id, dbError: false };
   }
 
-  return { tenantRow: null, tenantId: modernId };
+  return { tenantRow: null, tenantId: modernId, dbError: false };
 }
 
 module.exports = async function handler(req, res) {
@@ -236,24 +285,35 @@ module.exports = async function handler(req, res) {
     // 1. LOGIN SEGURO NO SERVIDOR (NUNCA EXPÕE HASHES AO NAVEGADOR)
     // ========================================================================
     if (action === 'login') {
-      let cleanEmail = (body.email || '').toLowerCase().trim();
+      let cleanEmail = String(body.email || '').trim().toLowerCase();
       cleanEmail = cleanEmail
         .replace(/@(gmail|hotmail|outlook|yahoo)\.co[rn]$/i, '@$1.com')
         .replace(/@(gmail|hotmail|outlook|yahoo)\.com\.b[rn]$/i, '@$1.com.br');
-      const senhaStr = body.senha || '';
+      const senhaStr = String(body.senha || '');
 
       if (!cleanEmail || !senhaStr) {
-        return res.status(400).json({ sucesso: false, erro: 'Informe seu e-mail e senha de acesso.' });
+        console.warn('[ERP_AUTH_LOGIN_FAIL]', { reason: 'missing_credentials', email: cleanEmail || null, ip: clientIp });
+        return res.status(400).json({ sucesso: false, codigo: 'missing_credentials', erro: 'Informe seu e-mail e senha de acesso.' });
       }
 
       if (!checkRateLimit(`${clientIp}:${cleanEmail}`)) {
+        console.warn('[ERP_AUTH_LOGIN_FAIL]', { reason: 'rate_limit_exceeded', email: cleanEmail, ip: clientIp });
         return res.status(429).json({
           sucesso: false,
+          codigo: 'rate_limit_exceeded',
           erro: 'Muitas tentativas de login seguidas. Aguarde 15 minutos por segurança.'
         });
       }
 
-      const { tenantRow, tenantId } = await findTenantRowByEmail(cleanEmail);
+      const { tenantRow, tenantId, dbError, dbStatus, dbStep } = await findTenantRowByEmail(cleanEmail);
+      if (dbError) {
+        console.error('[ERP_AUTH_LOGIN_FAIL]', { reason: 'supabase_lookup_error', email: cleanEmail, step: dbStep, status: dbStatus, ip: clientIp });
+        return res.status(502).json({
+          sucesso: false,
+          codigo: 'db_unavailable',
+          erro: 'Falha temporária ao consultar o banco de dados. Tente novamente em instantes.'
+        });
+      }
 
       // 1.1 Verifica Dono / Diretor em erp_tenants
       if (tenantRow && tenantRow.empresa && tenantRow.empresa.auth) {
@@ -262,8 +322,10 @@ module.exports = async function handler(req, res) {
 
         // Verificação imediata de bloqueio / suspensão manual
         if (emp.statusAssinatura === 'bloqueada' || emp.statusAssinatura === 'suspensa' || emp.statusAssinatura === 'cancelada' || emp.bloqueadoManual === true) {
+          console.warn('[ERP_AUTH_LOGIN_FAIL]', { reason: 'subscription_blocked', tenantId, email: cleanEmail, statusAssinatura: emp.statusAssinatura, bloqueadoManual: Boolean(emp.bloqueadoManual) });
           return res.status(403).json({
             sucesso: false,
+            codigo: 'subscription_blocked',
             bloqueado: true,
             erro: 'Seu acesso ao Texfy ERP está temporariamente bloqueado pela administração. Entre em contato com o suporte comercial no WhatsApp (44) 99985-6245 para regularizar.'
           });
@@ -272,8 +334,7 @@ module.exports = async function handler(req, res) {
         const isTempMasterPass = (senhaStr === 'Texfy@2026' || senhaStr === 'Bravvi@2026');
 
         if (auth.salt && auth.hash) {
-          const testHash = sha256(auth.salt + ':' + senhaStr);
-          if (testHash === auth.hash) {
+          if (verificarSenhaComHash(auth.salt, auth.hash, senhaStr)) {
             const userObj = {
               id: tenantId,
               tenant_id: tenantId,
@@ -304,12 +365,15 @@ module.exports = async function handler(req, res) {
               precisaTrocarSenha: precisaTrocar
             });
           } else if (isTempMasterPass && auth.precisaTrocarSenha !== true) {
+            console.warn('[ERP_AUTH_LOGIN_FAIL]', { reason: 'temp_pass_used_on_personal_account', tenantId, email: cleanEmail, ip: clientIp });
             return res.status(401).json({
               sucesso: false,
+              codigo: 'temp_pass_not_allowed',
               erro: 'Sua conta já possui uma senha pessoal definitiva cadastrada. Digite sua senha pessoal ou solicite a redefinição ao suporte.'
             });
           } else {
-            return res.status(401).json({ sucesso: false, erro: 'E-mail ou senha incorretos.' });
+            console.warn('[ERP_AUTH_LOGIN_FAIL]', { reason: 'owner_invalid_password', tenantId, email: cleanEmail, precisaTrocarSenha: Boolean(auth.precisaTrocarSenha), ip: clientIp });
+            return res.status(401).json({ sucesso: false, codigo: 'invalid_credentials', erro: 'E-mail ou senha incorretos.' });
           }
         } else if (auth.precisaTrocarSenha === true && isTempMasterPass) {
           const userObj = {
@@ -415,10 +479,12 @@ module.exports = async function handler(req, res) {
       }
 
       // 1.3 Autenticação de Colaborador (Vendedor / Oficina) projetando apenas equipe (evita baixar db inteiro de todos os tenants!)
-      const { ok: colabListOk, data: allTenants } = await sbFetch('erp_tenants?select=tenant_id,empresa,equipe:db->equipe');
+      const { ok: colabListOk, status: colabListStatus, data: allTenants } = await sbFetch('erp_tenants?select=tenant_id,empresa,equipe:db->equipe');
       if (!colabListOk) {
+        console.error('[ERP_AUTH_LOGIN_FAIL]', { reason: 'collaborator_list_db_error', email: cleanEmail, status: colabListStatus, ip: clientIp });
         return res.status(502).json({
           sucesso: false,
+          codigo: 'db_unavailable',
           erro: 'Falha temporária ao consultar usuários no banco de dados. Tente novamente.'
         });
       }
@@ -430,16 +496,16 @@ module.exports = async function handler(req, res) {
           const colab = equipe.find(c => (c.email || '').toLowerCase().trim() === cleanEmail);
           if (colab) {
             if (colab.status && colab.status.toLowerCase() === 'inativo') {
-              return res.status(403).json({ sucesso: false, erro: 'Este usuário está inativo. Contate a diretoria da empresa.' });
+              console.warn('[ERP_AUTH_LOGIN_FAIL]', { reason: 'collaborator_inactive', tenantId: tRow.tenant_id, email: cleanEmail, colaboradorId: colab.id, ip: clientIp });
+              return res.status(403).json({ sucesso: false, codigo: 'collaborator_inactive', erro: 'Este usuário está inativo. Contate a diretoria da empresa.' });
             }
 
             let senhaCorreta = false;
             let precisaTrocar = colab.precisaTrocarSenha === true;
 
             if (colab.auth && colab.auth.salt && colab.auth.hash) {
-              const testHash = sha256(colab.auth.salt + ':' + senhaStr);
-              if (testHash === colab.auth.hash) senhaCorreta = true;
-            } else if (colab.senha && colab.senha === senhaStr) {
+              if (verificarSenhaComHash(colab.auth.salt, colab.auth.hash, senhaStr)) senhaCorreta = true;
+            } else if (colab.senha && (colab.senha === senhaStr || colab.senha === senhaStr.trim())) {
               senhaCorreta = true;
             } else if (!colab.auth && !colab.senha && (senhaStr === 'Texfy@2026' || senhaStr === 'Temp@2026')) {
               senhaCorreta = true;
@@ -447,7 +513,8 @@ module.exports = async function handler(req, res) {
             }
 
             if (!senhaCorreta) {
-              return res.status(401).json({ sucesso: false, erro: 'E-mail ou senha incorretos.' });
+              console.warn('[ERP_AUTH_LOGIN_FAIL]', { reason: 'collaborator_invalid_password', tenantId: tRow.tenant_id, email: cleanEmail, colaboradorId: colab.id, hasAuthHash: Boolean(colab.auth && colab.auth.hash), ip: clientIp });
+              return res.status(401).json({ sucesso: false, codigo: 'invalid_credentials', erro: 'E-mail ou senha incorretos.' });
             }
 
             const perfilEscolhido = colab.perfil || (colab.nivelAcesso === 'Admin' ? 'dono' : (colab.nivelAcesso === 'Comercial' ? 'vendedor' : 'oficina'));
@@ -487,8 +554,17 @@ module.exports = async function handler(req, res) {
         }
       }
 
+      console.warn('[ERP_AUTH_LOGIN_FAIL]', {
+        reason: tenantRow ? 'owner_without_valid_hash_or_temp_pass' : 'account_not_found',
+        email: cleanEmail,
+        tenantIdChecked: tenantId,
+        hasTenantRow: Boolean(tenantRow),
+        hasAuth: Boolean(tenantRow && tenantRow.empresa && tenantRow.empresa.auth),
+        ip: clientIp
+      });
       return res.status(401).json({
         sucesso: false,
+        codigo: 'invalid_credentials',
         erro: 'E-mail ou senha incorretos. Se acabou de adquirir o sistema, utilize o mesmo e-mail informado na compra.'
       });
     }
@@ -739,13 +815,35 @@ module.exports = async function handler(req, res) {
     }
 
     // ========================================================================
+    // 2A. RENOVAÇÃO AUTOMÁTICA DE SESSÃO (SLIDING 30 DIAS)
+    // ========================================================================
+    if (action === 'refresh_session') {
+      const check = verifySessionTokenDetailed(body.sessionToken || req.headers['x-texfy-token']);
+      if (!check.valid || !check.payload?.tenant_id) {
+        console.warn('[ERP_AUTH_TOKEN_REJECTED]', { action: 'refresh_session', reason: check.reason, ip: clientIp });
+        return res.status(401).json({ sucesso: false, codigo: 'session_invalid', erro: 'Sessão inválida ou expirada.' });
+      }
+      const newToken = signSessionToken({
+        tenant_id: check.payload.tenant_id,
+        email: check.payload.email || '',
+        perfil: check.payload.perfil || 'dono',
+        role: check.payload.role || undefined,
+        colaboradorId: check.payload.colaboradorId || undefined,
+        precisaTrocarSenha: check.payload.precisaTrocarSenha === true ? true : undefined
+      });
+      return res.status(200).json({ sucesso: true, sessionToken: newToken });
+    }
+
+    // ========================================================================
     // 2B. CONSULTA LEVE DE VERSÃO (CHECK_VERSION) PARA POLLING ENTRE PCs
     // ========================================================================
     if (action === 'check_version') {
-      const tokenPayload = verifySessionToken(body.sessionToken || req.headers['x-texfy-token']);
-      if (!tokenPayload || !tokenPayload.tenant_id) {
-        return res.status(401).json({ sucesso: false, erro: 'Sessão não autenticada.' });
+      const check = verifySessionTokenDetailed(body.sessionToken || req.headers['x-texfy-token']);
+      if (!check.valid || !check.payload?.tenant_id) {
+        console.warn('[ERP_AUTH_TOKEN_REJECTED]', { action: 'check_version', reason: check.reason, ip: clientIp });
+        return res.status(401).json({ sucesso: false, codigo: 'session_invalid', erro: 'Sessão não autenticada.' });
       }
+      const tokenPayload = check.payload;
 
       const tId = tokenPayload.tenant_id;
       const verRes = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tId)}&select=ultima_atualizacao_ms`);
@@ -754,10 +852,12 @@ module.exports = async function handler(req, res) {
       }
       const rows = verRes.data;
       const tRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      const refreshedToken = maybeRefreshSessionToken(tokenPayload);
       return res.status(200).json({
         sucesso: true,
         found: Boolean(tRow),
-        ultima_atualizacao_ms: tRow ? (Number(tRow.ultima_atualizacao_ms) || 0) : 0
+        ultima_atualizacao_ms: tRow ? (Number(tRow.ultima_atualizacao_ms) || 0) : 0,
+        ...(refreshedToken ? { sessionToken: refreshedToken } : {})
       });
     }
 
@@ -765,10 +865,12 @@ module.exports = async function handler(req, res) {
     // 3. LEITURA ISOLADA DO BANCO DO TENANT (LOAD) COM RBAC NO SERVIDOR
     // ========================================================================
     if (action === 'load_tenant') {
-      const tokenPayload = verifySessionToken(body.sessionToken || req.headers['x-texfy-token']);
-      if (!tokenPayload || !tokenPayload.tenant_id) {
-        return res.status(401).json({ sucesso: false, erro: 'Sessão não autenticada.' });
+      const check = verifySessionTokenDetailed(body.sessionToken || req.headers['x-texfy-token']);
+      if (!check.valid || !check.payload?.tenant_id) {
+        console.warn('[ERP_AUTH_TOKEN_REJECTED]', { action: 'load_tenant', reason: check.reason, ip: clientIp });
+        return res.status(401).json({ sucesso: false, codigo: 'session_invalid', erro: 'Sessão não autenticada.' });
       }
+      const tokenPayload = check.payload;
 
       const tId = tokenPayload.tenant_id;
       const loadRes = await sbFetch(`erp_tenants?tenant_id=eq.${encodeURIComponent(tId)}&select=tenant_id,empresa,db,ultima_atualizacao_ms`);
@@ -777,9 +879,10 @@ module.exports = async function handler(req, res) {
       }
       const rows = loadRes.data;
       const tRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      const refreshedToken = maybeRefreshSessionToken(tokenPayload);
 
       if (!tRow) {
-        return res.status(200).json({ sucesso: true, found: false });
+        return res.status(200).json({ sucesso: true, found: false, ...(refreshedToken ? { sessionToken: refreshedToken } : {}) });
       }
 
       return res.status(200).json({
@@ -788,7 +891,8 @@ module.exports = async function handler(req, res) {
         perfilAssinado: tokenPayload.perfil,
         empresa: sanitizeEmpresaForClient(tRow.empresa),
         db: sanitizeDbForClient(tRow.db, tokenPayload.perfil),
-        ultima_atualizacao_ms: tRow.ultima_atualizacao_ms || Date.now()
+        ultima_atualizacao_ms: tRow.ultima_atualizacao_ms || Date.now(),
+        ...(refreshedToken ? { sessionToken: refreshedToken } : {})
       });
     }
 
@@ -796,10 +900,12 @@ module.exports = async function handler(req, res) {
     // 4. GRAVAÇÃO SEGURA DO TENANT (SYNC) PRESERVANDO HASHES E DADOS DO DONO
     // ========================================================================
     if (action === 'sync_tenant') {
-      const tokenPayload = verifySessionToken(body.sessionToken || req.headers['x-texfy-token']);
-      if (!tokenPayload || !tokenPayload.tenant_id) {
-        return res.status(401).json({ sucesso: false, erro: 'Sessão não autenticada.' });
+      const check = verifySessionTokenDetailed(body.sessionToken || req.headers['x-texfy-token']);
+      if (!check.valid || !check.payload?.tenant_id) {
+        console.warn('[ERP_AUTH_TOKEN_REJECTED]', { action: 'sync_tenant', reason: check.reason, ip: clientIp });
+        return res.status(401).json({ sucesso: false, codigo: 'session_invalid', erro: 'Sessão não autenticada.' });
       }
+      const tokenPayload = check.payload;
 
       const tId = tokenPayload.tenant_id;
       const dbCliente = body.db;
@@ -1083,7 +1189,12 @@ module.exports = async function handler(req, res) {
         });
       }
 
-      return res.status(200).json({ sucesso: true, ultima_atualizacao_ms: agora });
+      const refreshedToken = maybeRefreshSessionToken(tokenPayload);
+      return res.status(200).json({
+        sucesso: true,
+        ultima_atualizacao_ms: agora,
+        ...(refreshedToken ? { sessionToken: refreshedToken } : {})
+      });
     }
 
     // ========================================================================
