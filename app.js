@@ -1394,6 +1394,7 @@
   let filtroOSStatus = 'ATIVOS'; // 'ATIVOS' (pré-selecionado padrão), 'CANCELADOS', 'TODOS'
   let filtroOSBusca = '';
   let osMostrarColunaProdutoTextil = false;
+  let filtroBuscaProdutos = '';
   let visualizacaoEstoque = 'saldos'; // 'saldos' ou 'historico'
   let filtroBuscaEstoque = '';
   let filtroCategoriaEstoque = 'todos';
@@ -21690,25 +21691,97 @@
     // Garante consumos pré-definidos para todos os modelos da base
     (db.produtosBase || []).forEach(p => garantirConsumosPorTamanhoProduto(p));
 
+    const normalizarTextoProdutos = (v) => String(v || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+
+    const escHtmlProdutos = (v) => String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
     contentArea.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 10px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
         <div>
           <h2 style="font-size: 18px; font-weight: 800; color: var(--text-primary); margin: 0;">Catálogo de Modelagens & Engenharia de Consumo</h2>
           <p style="color: var(--text-gray-500); font-size: 12px; margin: 2px 0 0 0;">
             Configure o consumo em gramas/metros de cada tamanho de acordo com o tecido para alimentar os pedidos automaticamente.
           </p>
         </div>
-        <button class="btn btn-primary" id="btnNovoModeloCatalogo" style="font-weight: 700;">+ Nova Modelagem Têxtil</button>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <div style="position: relative; display: flex; align-items: center;">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="position: absolute; left: 10px; pointer-events: none;">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="text" id="filtroProdutosBuscaInput" class="form-input" style="width: 285px; padding-left: 32px; padding-right: 28px;" placeholder="Buscar por código, nome, tecido ou linha..." value="${escHtmlProdutos(filtroBuscaProdutos)}">
+            <button type="button" id="btnLimparBuscaProdutos" title="Limpar busca" style="position: absolute; right: 6px; background: none; border: none; color: #64748b; cursor: pointer; font-size: 16px; line-height: 1; padding: 2px 5px; display: ${filtroBuscaProdutos ? 'inline-flex' : 'none'}; align-items: center; justify-content: center;">&times;</button>
+          </div>
+          <span class="status-pill status-gray text-mono" id="contadorModelagensCatalogo" style="font-size: 11.5px;"></span>
+          <button class="btn btn-primary" id="btnNovoModeloCatalogo" style="font-weight: 700;">+ Nova Modelagem Têxtil</button>
+        </div>
       </div>
 
-      <div class="grid-cards-3">
-        ${db.produtosBase.map(prod => {
-      const mapaCons = garantirConsumosPorTamanhoProduto(prod);
-      const isMetros = (prod.unidadeTecido === 'metro') || (prod.consumoMalhaKgPorPeca > 0.8 && !prod.tipoMalhaPadrao.toLowerCase().includes('malha'));
-      const baseM = prod.consumoMalhaKgPorPeca || 0.28;
-      const rotuloBase = isMetros ? `${baseM.toFixed(2)}m` : `${Math.round(baseM * 1000)}g (${baseM.toFixed(3)}kg)`;
+      <div id="gridCatalogoModelagens" class="grid-cards-3"></div>
+    `;
 
-      return `
+    function renderizarGridModelagens() {
+      const todosModelos = Array.isArray(db.produtosBase) ? db.produtosBase : [];
+      const termoBruto = String(filtroBuscaProdutos || '').trim();
+      const termoNorm = normalizarTextoProdutos(termoBruto);
+
+      const modelosFiltrados = termoNorm
+        ? todosModelos.filter(prod => {
+            const campos = [prod.codigo, prod.nome, prod.categoria, prod.tipoMalhaPadrao]
+              .map(normalizarTextoProdutos)
+              .join(' ');
+            return campos.includes(termoNorm);
+          })
+        : todosModelos;
+
+      const contadorEl = document.getElementById('contadorModelagensCatalogo');
+      if (contadorEl) {
+        const total = todosModelos.length;
+        const exibidos = modelosFiltrados.length;
+        contadorEl.textContent = termoNorm
+          ? `${exibidos} de ${total}`
+          : `${total} ${total === 1 ? 'modelagem' : 'modelagens'}`;
+      }
+
+      const btnLimpar = document.getElementById('btnLimparBuscaProdutos');
+      if (btnLimpar) {
+        btnLimpar.style.display = termoBruto ? 'inline-flex' : 'none';
+      }
+
+      const gridEl = document.getElementById('gridCatalogoModelagens');
+      if (!gridEl) return;
+
+      if (modelosFiltrados.length === 0) {
+        gridEl.innerHTML = `
+          <div class="card" style="grid-column: 1 / -1; text-align: center; padding: 44px 20px; border: 1.5px dashed #cbd5e1; background: #f8fafc;">
+            <div style="font-size: 26px; margin-bottom: 8px;">🔍</div>
+            <div style="font-size: 14.5px; font-weight: 800; color: #334155; margin-bottom: 6px;">
+              ${termoBruto ? `Nenhuma modelagem encontrada para "${escHtmlProdutos(termoBruto)}"` : 'Nenhuma modelagem cadastrada no catálogo'}
+            </div>
+            <div style="font-size: 12px; color: #64748b; margin-bottom: 14px;">
+              ${termoBruto ? 'Tente buscar por outro código, nome, tecido ou linha.' : 'Clique em "+ Nova Modelagem Têxtil" para cadastrar a primeira.'}
+            </div>
+            ${termoBruto ? '<button type="button" class="btn btn-secondary btn-sm" id="btnLimparBuscaProdutosVazio" style="font-weight: 700;">Limpar busca</button>' : ''}
+          </div>
+        `;
+        document.getElementById('btnLimparBuscaProdutosVazio')?.addEventListener('click', limparBuscaProdutos);
+        return;
+      }
+
+      gridEl.innerHTML = modelosFiltrados.map(prod => {
+        const mapaCons = garantirConsumosPorTamanhoProduto(prod);
+        const isMetros = (prod.unidadeTecido === 'metro') || (prod.consumoMalhaKgPorPeca > 0.8 && !String(prod.tipoMalhaPadrao || '').toLowerCase().includes('malha'));
+        const baseM = prod.consumoMalhaKgPorPeca || 0.28;
+        const rotuloBase = isMetros ? `${baseM.toFixed(2)}m` : `${Math.round(baseM * 1000)}g (${baseM.toFixed(3)}kg)`;
+
+        return `
             <div class="card" style="display: flex; flex-direction: column; justify-content: space-between;">
               <div>
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
@@ -21733,11 +21806,11 @@
                   </div>
                   <div style="display: flex; flex-wrap: wrap; gap: 3px;">
                     ${['pp', 'p', 'm', 'g', 'gg', 'xg', 'g1', 'g2'].map(ch => {
-        const cTam = mapaCons[ch] || (baseM * (FATORES_CONSUMO_TAMANHO[ch] || 1.0));
-        const lbl = isMetros ? `${cTam.toFixed(2)}m` : `${Math.round(cTam * 1000)}g`;
-        const isM = ch === 'm';
-        return `<span style="background: ${isM ? '#eff6ff' : '#ffffff'}; border: 1px solid ${isM ? '#93c5fd' : '#cbd5e1'}; padding: 1px 5px; border-radius: 3px; font-family: monospace; font-size: 10px; color: ${isM ? '#1e40af' : '#334155'};"><strong>${ch.toUpperCase()}:</strong> ${lbl}</span>`;
-      }).join('')}
+          const cTam = mapaCons[ch] || (baseM * (FATORES_CONSUMO_TAMANHO[ch] || 1.0));
+          const lbl = isMetros ? `${cTam.toFixed(2)}m` : `${Math.round(cTam * 1000)}g`;
+          const isM = ch === 'm';
+          return `<span style="background: ${isM ? '#eff6ff' : '#ffffff'}; border: 1px solid ${isM ? '#93c5fd' : '#cbd5e1'}; padding: 1px 5px; border-radius: 3px; font-family: monospace; font-size: 10px; color: ${isM ? '#1e40af' : '#334155'};"><strong>${ch.toUpperCase()}:</strong> ${lbl}</span>`;
+        }).join('')}
                   </div>
                 </div>
 
@@ -21765,9 +21838,20 @@
               </div>
             </div>
           `;
-    }).join('')}
-      </div>
-    `;
+      }).join('');
+
+      vincularAcoesCardsCatalogo();
+    }
+
+    function limparBuscaProdutos() {
+      filtroBuscaProdutos = '';
+      const inp = document.getElementById('filtroProdutosBuscaInput');
+      if (inp) {
+        inp.value = '';
+        inp.focus();
+      }
+      renderizarGridModelagens();
+    }
 
     function abrirModalConfirmacaoProduto({ titulo, subtitulo, aviso, textoBotao, estiloBotao, onConfirm }) {
       if (!modalContainer) return;
@@ -21802,67 +21886,81 @@
       abrirModalNovoModeloInline(() => renderizarProdutos());
     });
 
-    contentArea.querySelectorAll('.btn-editar-modelo-catalogo').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const pId = btn.getAttribute('data-id');
-        const prod = (db.produtosBase || []).find(p => p.id === pId);
-        if (prod) {
-          abrirModalEditarModelo(prod, () => renderizarProdutos());
-        }
-      });
+    document.getElementById('filtroProdutosBuscaInput')?.addEventListener('input', (e) => {
+      filtroBuscaProdutos = e.target.value || '';
+      renderizarGridModelagens();
     });
 
-    contentArea.querySelectorAll('.btn-duplicar-modelo-catalogo').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const pId = btn.getAttribute('data-id');
-        const idx = (db.produtosBase || []).findIndex(p => p.id === pId);
-        if (idx === -1) return;
-        const original = db.produtosBase[idx];
+    document.getElementById('btnLimparBuscaProdutos')?.addEventListener('click', limparBuscaProdutos);
 
-        abrirModalConfirmacaoProduto({
-          titulo: '📋 Deseja mesmo duplicar este produto?',
-          subtitulo: `${original.nome} (${original.codigo || 'Sem código'})`,
-          aviso: 'Será criada uma cópia idêntica com todos os consumos por tamanho, tecido, costura e aviamentos para você editar.',
-          textoBotao: 'Sim, Duplicar Produto',
-          estiloBotao: 'background: #047857; border-color: #047857; color: #ffffff; font-weight: 700;',
-          onConfirm: () => {
-            const copia = JSON.parse(JSON.stringify(original));
-            copia.id = 'prod_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
-            copia.codigo = (original.codigo ? original.codigo + '-COPIA' : 'MOD-' + Math.floor(10 + Math.random() * 90));
-            copia.nome = (original.nome || 'Produto') + ' (Cópia)';
-            db.produtosBase.splice(idx + 1, 0, copia);
-            salvarEstado();
-            renderizarProdutos();
-            mostrarToast(`Produto "${original.nome}" duplicado com sucesso!`, 'green');
+    function vincularAcoesCardsCatalogo() {
+      const gridEl = document.getElementById('gridCatalogoModelagens');
+      if (!gridEl) return;
+
+      gridEl.querySelectorAll('.btn-editar-modelo-catalogo').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const pId = btn.getAttribute('data-id');
+          const prod = (db.produtosBase || []).find(p => p.id === pId);
+          if (prod) {
+            abrirModalEditarModelo(prod, () => renderizarProdutos());
           }
         });
       });
-    });
 
-    contentArea.querySelectorAll('.btn-excluir-modelo-catalogo').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const pId = btn.getAttribute('data-id');
-        const prod = (db.produtosBase || []).find(p => p.id === pId);
-        if (!prod) return;
+      gridEl.querySelectorAll('.btn-duplicar-modelo-catalogo').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const pId = btn.getAttribute('data-id');
+          const idx = (db.produtosBase || []).findIndex(p => p.id === pId);
+          if (idx === -1) return;
+          const original = db.produtosBase[idx];
 
-        abrirModalConfirmacaoProduto({
-          titulo: '🗑️ Deseja mesmo excluir este produto?',
-          subtitulo: `${prod.nome} (${prod.codigo || 'Sem código'})`,
-          aviso: 'Atenção: esta ação remove o produto do catálogo permanentemente. (Pedidos e orçamentos antigos já emitidos não serão apagados.)',
-          textoBotao: 'Sim, Excluir Produto',
-          estiloBotao: 'background: #dc2626; border-color: #dc2626; color: #ffffff; font-weight: 700;',
-          onConfirm: () => {
-            if (!Array.isArray(db.produtosExcluidosIds)) db.produtosExcluidosIds = [];
-            if (!db.produtosExcluidosIds.includes(pId)) db.produtosExcluidosIds.push(pId);
-            registrarExclusaoDb(pId);
-            db.produtosBase = db.produtosBase.filter(p => p.id !== pId);
-            salvarEstado(true);
-            renderizarProdutos();
-            mostrarToast(`Produto "${prod.nome}" excluído do catálogo.`, 'amber');
-          }
+          abrirModalConfirmacaoProduto({
+            titulo: '📋 Deseja mesmo duplicar este produto?',
+            subtitulo: `${original.nome} (${original.codigo || 'Sem código'})`,
+            aviso: 'Será criada uma cópia idêntica com todos os consumos por tamanho, tecido, costura e aviamentos para você editar.',
+            textoBotao: 'Sim, Duplicar Produto',
+            estiloBotao: 'background: #047857; border-color: #047857; color: #ffffff; font-weight: 700;',
+            onConfirm: () => {
+              const copia = JSON.parse(JSON.stringify(original));
+              copia.id = 'prod_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+              copia.codigo = (original.codigo ? original.codigo + '-COPIA' : 'MOD-' + Math.floor(10 + Math.random() * 90));
+              copia.nome = (original.nome || 'Produto') + ' (Cópia)';
+              db.produtosBase.splice(idx + 1, 0, copia);
+              salvarEstado();
+              renderizarProdutos();
+              mostrarToast(`Produto "${original.nome}" duplicado com sucesso!`, 'green');
+            }
+          });
         });
       });
-    });
+
+      gridEl.querySelectorAll('.btn-excluir-modelo-catalogo').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const pId = btn.getAttribute('data-id');
+          const prod = (db.produtosBase || []).find(p => p.id === pId);
+          if (!prod) return;
+
+          abrirModalConfirmacaoProduto({
+            titulo: '🗑️ Deseja mesmo excluir este produto?',
+            subtitulo: `${prod.nome} (${prod.codigo || 'Sem código'})`,
+            aviso: 'Atenção: esta ação remove o produto do catálogo permanentemente. (Pedidos e orçamentos antigos já emitidos não serão apagados.)',
+            textoBotao: 'Sim, Excluir Produto',
+            estiloBotao: 'background: #dc2626; border-color: #dc2626; color: #ffffff; font-weight: 700;',
+            onConfirm: () => {
+              if (!Array.isArray(db.produtosExcluidosIds)) db.produtosExcluidosIds = [];
+              if (!db.produtosExcluidosIds.includes(pId)) db.produtosExcluidosIds.push(pId);
+              registrarExclusaoDb(pId);
+              db.produtosBase = db.produtosBase.filter(p => p.id !== pId);
+              salvarEstado(true);
+              renderizarProdutos();
+              mostrarToast(`Produto "${prod.nome}" excluído do catálogo.`, 'amber');
+            }
+          });
+        });
+      });
+    }
+
+    renderizarGridModelagens();
   }
 
   /**
