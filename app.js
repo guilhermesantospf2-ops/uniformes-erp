@@ -710,6 +710,11 @@
     }
   }
 
+  function gerarIdUnico(prefixo) {
+    const pref = String(prefixo || 'ID').toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    return `${pref}-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  }
+
   function salvarEstado(forcarImediato = false) {
     descompactarBancoEmMemoria(db);
     if (isDemo) {
@@ -721,21 +726,26 @@
 
     const chaveEfetiva = obterChaveStorageTenant();
     const dbCompacto = compactarBancoParaStorage(db);
+    const tId = (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterTenantId === 'function') ? window.ERP_CLOUD.obterTenantId() : 'master';
+    let falhaCotaLocal = false;
     try {
       // Remove cópias legadas pesadas que estouravam os 5MB do navegador
       localStorage.removeItem((localStorage.getItem('texfy_erp_prod_v8') ? 'texfy_erp_prod_v8' : (localStorage.getItem('texfy_erp_prod_v8') ? 'texfy_erp_prod_v8' : 'texfy_erp_prod_v8')));
       localStorage.removeItem('texpro_erp_prod_v8');
-      const tId = (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterTenantId === 'function') ? window.ERP_CLOUD.obterTenantId() : 'master';
       localStorage.removeItem('texfy_snapshots_' + (tId || 'master'));
       localStorage.setItem(chaveEfetiva, JSON.stringify(dbCompacto));
     } catch (e) {
+      falhaCotaLocal = true;
+      if (window.ERP_CLOUD && typeof window.ERP_CLOUD.marcarSyncPendente === 'function') {
+        window.ERP_CLOUD.marcarSyncPendente(tId, true);
+      }
       console.warn('Alerta de cota local ao salvar no localStorage:', e);
       mostrarToast('Armazenamento local do navegador cheio — tentando salvar diretamente na nuvem.', 'orange');
     }
 
     // BLINDAGEM: Nuvem só pode ser atualizada se o boot inicial e autenticação já tiverem hidratado os dados!
     if (sincronizacaoNuvemHabilitada && window.ERP_CLOUD) {
-      if (forcarImediato && typeof window.ERP_CLOUD.sincronizarImediatoComNuvem === 'function') {
+      if ((forcarImediato || falhaCotaLocal) && typeof window.ERP_CLOUD.sincronizarImediatoComNuvem === 'function') {
         window.ERP_CLOUD.sincronizarImediatoComNuvem(dbCompacto);
       } else if (typeof window.ERP_CLOUD.sincronizarComNuvem === 'function') {
         window.ERP_CLOUD.sincronizarComNuvem(dbCompacto);
@@ -17811,11 +17821,12 @@
       instrucoesCostura: `Costura reforçada de ombro a ombro.${obsCores ? ' DETALHES DE CONFECÇÃO: ' + obsCores : ''}`,
       statusBordado: "Pendente",
       statusCostura: "Pendente",
-      statusAcabamento: "Pendente"
+      statusAcabamento: "Pendente",
+      ultimaModificacaoMs: Date.now()
     };
     if (!Array.isArray(db.ordensServico)) db.ordensServico = [];
     db.ordensServico.unshift(osTemp);
-    salvarEstado();
+    salvarEstado(true);
     abrirFichaTecnica(osTemp.id, modeloFiltroInicial);
   }
 
@@ -20723,7 +20734,7 @@
         ultimaModificacaoMs: Date.now()
       });
 
-      salvarEstado();
+      salvarEstado(true);
       fecharModal(modalEl);
       renderizarEstoque();
 
@@ -20960,7 +20971,7 @@
           itemExistente.ultimaModificacaoMs = Date.now();
         } else {
           itemExistente = {
-            id: `EST-${Math.floor(100 + Math.random() * 900)}`,
+            id: gerarIdUnico('EST'),
             codigo: `INS-${Math.floor(1000 + Math.random() * 9000)}`,
             descricao: descItem,
             categoria: categoriaInsumo,
@@ -21036,7 +21047,7 @@
         ultimaModificacaoMs: Date.now()
       });
 
-      salvarEstado();
+      salvarEstado(true);
       fecharModal(modalEl);
       renderizarEstoque();
 
@@ -21275,7 +21286,7 @@
       };
 
       db.insumosCatalogoMestre.unshift(novoInsumo);
-      salvarEstado();
+      salvarEstado(true);
       fecharModal(modalEl);
       mostrarToast(`✓ Insumo "${nome}" cadastrado com sucesso no catálogo!`, 'green');
 
@@ -21674,7 +21685,7 @@
         });
       }
 
-      salvarEstado();
+      salvarEstado(true);
       fecharModal(modalEl);
       renderizarEstoque();
       mostrarToast(`✓ Entrada de ${totalQtd} peças de ${modNome} (${corNome}) registrada com sucesso no estoque!`, 'green');
@@ -21922,11 +21933,12 @@
             estiloBotao: 'background: #047857; border-color: #047857; color: #ffffff; font-weight: 700;',
             onConfirm: () => {
               const copia = JSON.parse(JSON.stringify(original));
-              copia.id = 'prod_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+              copia.id = gerarIdUnico('PROD');
               copia.codigo = (original.codigo ? original.codigo + '-COPIA' : 'MOD-' + Math.floor(10 + Math.random() * 90));
               copia.nome = (original.nome || 'Produto') + ' (Cópia)';
+              copia.ultimaModificacaoMs = Date.now();
               db.produtosBase.splice(idx + 1, 0, copia);
-              salvarEstado();
+              salvarEstado(true);
               renderizarProdutos();
               mostrarToast(`Produto "${original.nome}" duplicado com sucesso!`, 'green');
             }
@@ -22292,8 +22304,9 @@
       prod.precoVendaBase = precosInfoEdit.precoBase;
       prod.precosPorTamanho = precosInfoEdit.precosPorTamanho;
       prod.aviamentosPadrao = extrairAviamentosForm(modalEl, 'editmod');
+      prod.ultimaModificacaoMs = Date.now();
 
-      salvarEstado();
+      salvarEstado(true);
       fecharModal(modalEl);
       mostrarToast(`Modelagem "${prod.nome}" e consumos em gramas salvos com sucesso!`, 'green');
       if (callback) callback(prod);
@@ -22463,7 +22476,7 @@
 
       const precosInfoCad = extrairPrecosGradeForm(modalEl, 'cadmod');
       const novoMod = {
-        id: `PROD-${Math.floor(100 + db.produtosBase.length + 1)}`,
+        id: gerarIdUnico('PROD'),
         codigo: document.getElementById('cadModCodigo')?.value.trim() || 'MOD-01',
         nome: nome,
         categoria: document.getElementById('cadModCategoria')?.value || 'Linha Corporativa',
@@ -22475,11 +22488,12 @@
         aviamentosPadrao: extrairAviamentosForm(modalEl, 'cadmod'),
         tipoGradePadrao: precosInfoCad.tipoGrade,
         precoVendaBase: precosInfoCad.precoBase,
-        precosPorTamanho: precosInfoCad.precosPorTamanho
+        precosPorTamanho: precosInfoCad.precosPorTamanho,
+        ultimaModificacaoMs: Date.now()
       };
 
       db.produtosBase.unshift(novoMod);
-      salvarEstado();
+      salvarEstado(true);
       fecharModal(modalEl);
       mostrarToast(`Modelo "${novoMod.nome}" cadastrado com sucesso com grade de consumo!`, 'green');
       if (callback) callback(novoMod);
@@ -25029,7 +25043,7 @@
         mostrarToast(`Despesa "${desc}" cadastrada com vencimento em ${formatarDiaMes(venc)}!`, 'green');
       }
 
-      salvarEstado();
+      salvarEstado(true);
       fecharModal(modalEl);
       renderizarFinanceiro();
     });
@@ -25153,7 +25167,7 @@
         mesAtual.saidas = (Number(mesAtual.saidas) || 0) + valorPago;
       }
 
-      salvarEstado();
+      salvarEstado(true);
       fecharModal(modalEl);
       renderizarFinanceiro();
       mostrarToast(`Pagamento de ${formatarMoeda(valorPago)} ("${desp.descricao}") baixado e debitado do Caixa!`, 'green');
@@ -25191,7 +25205,7 @@
       desp.lancamentoId = null;
       desp.ultimaModificacaoMs = Date.now();
 
-      salvarEstado();
+      salvarEstado(true);
       renderizarFinanceiro();
       mostrarToast(`Baixa estornada. "${desp.descricao}" reaberta como pendente.`, 'green');
     }
@@ -25216,7 +25230,7 @@
 
       db.despesasFixas = db.despesasFixas.filter(d => d.id !== despesaId);
       registrarExclusaoDb(idsExcluidos);
-      salvarEstado();
+      salvarEstado(true);
       renderizarFinanceiro();
       mostrarToast(`Despesa "${desp.descricao}" removida com sucesso.`, 'green');
     }
@@ -25240,7 +25254,7 @@
           desp.ultimaModificacaoMs = Date.now();
         }
       }
-      salvarEstado();
+      salvarEstado(true);
       renderizarFinanceiro();
       mostrarToast('Lançamento removido do Caixa com sucesso.', 'green');
     }
@@ -25325,7 +25339,7 @@
       }
 
       db.lancamentosFinanceiros.unshift({
-        id: `LAN-${Math.floor(100 + Math.random() * 900)}`,
+        id: gerarIdUnico('LAN'),
         data: new Date().toISOString().split('T')[0],
         tipo: tipo,
         descricao: desc,
@@ -25337,7 +25351,7 @@
         ultimaModificacaoMs: Date.now()
       });
 
-      salvarEstado();
+      salvarEstado(true);
       fecharModal(modalEl);
       renderizarFinanceiro();
       mostrarToast(`Lançamento de ${formatarMoeda(valor)} registrado com sucesso!`, 'green');
@@ -26726,7 +26740,7 @@
         if (typeof callback === 'function') callback(clienteParaEditar);
       } else {
         const novoCli = {
-          id: `CLI-${Math.floor(100 + (db.clientes || []).length + 1)}`,
+          id: gerarIdUnico('CLI'),
           razaoSocial: razao,
           nomeFantasia: fantasia || razao,
           cnpj: cnpjFinal,
@@ -26747,7 +26761,8 @@
           dataUltimaCompra: new Date().toISOString().split('T')[0],
           intervaloRecompraMeses: 6,
           precisaRecompraAlerta: false,
-          ocultarFantasiaDanfe: ocultarDanfeVal
+          ocultarFantasiaDanfe: ocultarDanfeVal,
+          ultimaModificacaoMs: Date.now()
         };
 
         if (!Array.isArray(db.clientes)) db.clientes = [];
@@ -36958,11 +36973,12 @@
           instrucoesCostura: `Costura reforçada de ombro a ombro.${obsCores ? ' DETALHES DE CONFECÇÃO: ' + obsCores : ''}`,
           statusBordado: 'Pendente',
           statusCostura: 'Pendente',
-          statusAcabamento: 'Pendente'
+          statusAcabamento: 'Pendente',
+          ultimaModificacaoMs: Date.now()
         };
         if (!Array.isArray(db.ordensServico)) db.ordensServico = [];
         db.ordensServico.unshift(os);
-        salvarEstado();
+        salvarEstado(true);
       }
     }
     if (!os) {

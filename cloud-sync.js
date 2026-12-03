@@ -550,8 +550,19 @@
   let firestoreDb = null;
   let unsubscribeRealtimeFirebase = null;
   let syncDebounceTimer = null;
+  let syncEmVoo = 0;
   let ultimaAtualizacaoRemota = 0;
   let gatewayApiIndisponivelLocal = false;
+
+  if (typeof window !== 'undefined' && !window.__texfySyncBeforeUnloadRegistrado) {
+    window.__texfySyncBeforeUnloadRegistrado = true;
+    window.addEventListener('beforeunload', (e) => {
+      if (syncEmVoo > 0 || syncDebounceTimer !== null) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+  }
 
   const LIMITE_PAYLOAD_VERCEL_BYTES = Math.floor(4.2 * 1024 * 1024);
   const ALERTA_PAYLOAD_BYTES = Math.floor(3.2 * 1024 * 1024);
@@ -1815,6 +1826,8 @@ create policy "Acesso seguro atalhos confeccao"
       if (Array.isArray(base.lancamentosFinanceiros)) local.lancamentosFinanceiros = base.lancamentosFinanceiros;
       if (Array.isArray(base.ordensServico)) local.ordensServico = base.ordensServico;
       if (Array.isArray(base.notasFiscais)) local.notasFiscais = base.notasFiscais;
+      if (Array.isArray(base.produtosBase)) local.produtosBase = base.produtosBase;
+      if (Array.isArray(base.estoque)) local.estoque = base.estoque;
     }
 
     return base;
@@ -1823,8 +1836,11 @@ create policy "Acesso seguro atalhos confeccao"
   function temAlteracoesLocaisNaoNaNuvem(dbLocal, dbRemoto) {
     if (!dbLocal || typeof dbLocal !== 'object') return false;
     if (!dbRemoto || typeof dbRemoto !== 'object') return true;
-    const excluidosRem = new Set((Array.isArray(dbRemoto.registrosExcluidosIds) ? dbRemoto.registrosExcluidosIds : []).map(x => String(x)));
-    const colecoes = ['pedidos', 'ordensServico', 'clientes'];
+    const excluidosRem = new Set([
+      ...(Array.isArray(dbRemoto.registrosExcluidosIds) ? dbRemoto.registrosExcluidosIds : []),
+      ...(Array.isArray(dbRemoto.produtosExcluidosIds) ? dbRemoto.produtosExcluidosIds : [])
+    ].map(x => String(x)));
+    const colecoes = ['pedidos', 'ordensServico', 'clientes', 'produtosBase', 'estoque', 'lancamentosFinanceiros', 'despesasFixas'];
     for (const col of colecoes) {
       const locList = Array.isArray(dbLocal[col]) ? dbLocal[col] : [];
       const remList = Array.isArray(dbRemoto[col]) ? dbRemoto[col] : [];
@@ -2128,33 +2144,38 @@ create policy "Acesso seguro atalhos confeccao"
     }
 
     definirTextoStatusNuvem('🔄 Gravando na nuvem...', '#dbeafe', '#1d4ed8');
-    const resultadoPush = await executarPushGateway(dbAtual, 'Sincronização imediata');
-    if (resultadoPush.sucesso || resultadoPush.bloqueadoLocal || resultadoPush.status === 401 || resultadoPush.status === 413 || resultadoPush.status >= 400 || resultadoPush.status === 0) {
-      return resultadoPush;
-    }
-
-    if (provedor === 'firebase' && firestoreDb) {
-      try {
-        const agora = Date.now();
-        const docRef = firestoreDb.collection('empresas_erp').doc(tenantId);
-        await docRef.set({
-          db: dbAtual,
-          empresa: obterEmpresaConfig(),
-          ultimaAtualizacaoMs: agora,
-          versaoErp: "8.4.0",
-          dispositivo: navigator.userAgent.substring(0, 40)
-        }, { merge: true });
-        ultimaAtualizacaoRemota = agora;
-        atualizarStatusNuvem();
-        return { sucesso: true };
-      } catch (e) {
-        console.warn('Exceção ao sincronizar Firebase imediato:', e);
-        registrarFalhaSync(0, e.message, dbAtual);
-        return { sucesso: false, erro: e.message };
+    syncEmVoo++;
+    try {
+      const resultadoPush = await executarPushGateway(dbAtual, 'Sincronização imediata');
+      if (resultadoPush.sucesso || resultadoPush.bloqueadoLocal || resultadoPush.status === 401 || resultadoPush.status === 413 || resultadoPush.status >= 400 || resultadoPush.status === 0) {
+        return resultadoPush;
       }
-    }
 
-    return resultadoPush;
+      if (provedor === 'firebase' && firestoreDb) {
+        try {
+          const agora = Date.now();
+          const docRef = firestoreDb.collection('empresas_erp').doc(tenantId);
+          await docRef.set({
+            db: dbAtual,
+            empresa: obterEmpresaConfig(),
+            ultimaAtualizacaoMs: agora,
+            versaoErp: "8.4.0",
+            dispositivo: navigator.userAgent.substring(0, 40)
+          }, { merge: true });
+          ultimaAtualizacaoRemota = agora;
+          atualizarStatusNuvem();
+          return { sucesso: true };
+        } catch (e) {
+          console.warn('Exceção ao sincronizar Firebase imediato:', e);
+          registrarFalhaSync(0, e.message, dbAtual);
+          return { sucesso: false, erro: e.message };
+        }
+      }
+
+      return resultadoPush;
+    } finally {
+      syncEmVoo = Math.max(0, syncEmVoo - 1);
+    }
   }
 
   // --- SINCRONIZAÇÃO EM NUVEM (DEBOUNCE 1.2s COM GUARDA ANTI-PERDA DE DADOS) ---
@@ -2197,40 +2218,43 @@ create policy "Acesso seguro atalhos confeccao"
     definirTextoStatusNuvem('🔄 Sincronizando...', '#dbeafe', '#1d4ed8');
 
     syncDebounceTimer = setTimeout(async () => {
+      syncDebounceTimer = null;
       const tenantAtual = obterTenantId();
       if (!tenantAtual) return;
-      const resPush = await executarPushGateway(dbAtual, 'Sincronização automática');
-      if (resPush.sucesso || resPush.bloqueadoLocal || resPush.status === 401 || resPush.status === 413 || resPush.status >= 400 || resPush.status === 0) {
-        return;
-      }
+      syncEmVoo++;
+      try {
+        const resPush = await executarPushGateway(dbAtual, 'Sincronização automática');
+        if (resPush.sucesso || resPush.bloqueadoLocal || resPush.status === 401 || resPush.status === 413 || resPush.status >= 400 || resPush.status === 0) {
+          return;
+        }
 
-      if (provedor === 'firebase' && firestoreDb) {
-        try {
-          const agora = Date.now();
-          const docRef = firestoreDb.collection('empresas_erp').doc(tenantAtual);
-          docRef.set({
-            db: dbAtual,
-            empresa: obterEmpresaConfig(),
-            ultimaAtualizacaoMs: agora,
-            versaoErp: "8.4.0",
-            dispositivo: navigator.userAgent.substring(0, 40)
-          }, { merge: true }).then(() => {
+        if (provedor === 'firebase' && firestoreDb) {
+          try {
+            const agora = Date.now();
+            const docRef = firestoreDb.collection('empresas_erp').doc(tenantAtual);
+            await docRef.set({
+              db: dbAtual,
+              empresa: obterEmpresaConfig(),
+              ultimaAtualizacaoMs: agora,
+              versaoErp: "8.4.0",
+              dispositivo: navigator.userAgent.substring(0, 40)
+            }, { merge: true });
             ultimaAtualizacaoRemota = agora;
             atualizarStatusNuvem();
-          }).catch(err => {
-            console.warn('Erro ao salvar no Firestore (mantendo local):', err);
-            registrarFalhaSync(0, err.message, dbAtual);
-          });
-        } catch (e) {
-          console.warn('Exceção ao sincronizar Firebase:', e);
-          registrarFalhaSync(0, e.message, dbAtual);
+          } catch (e) {
+            console.warn('Exceção ao sincronizar Firebase:', e);
+            registrarFalhaSync(0, e.message, dbAtual);
+          }
         }
+      } finally {
+        syncEmVoo = Math.max(0, syncEmVoo - 1);
       }
     }, 1200);
   }
 
   async function verificarVersaoRemotaEPuxar(forcar = false) {
     if (isModoDemo() || !navigator.onLine || checkVersionEmAndamento) return false;
+    if (syncDebounceTimer !== null || syncEmVoo > 0) return false;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
     if (isAmbienteLocalhost() && gatewayApiIndisponivelLocal) return false;
     const tenantId = obterTenantId();
@@ -2264,6 +2288,7 @@ create policy "Acesso seguro atalhos confeccao"
       if (!verData || !verData.sucesso || !verData.found) return false;
       const tsRemoto = Number(verData.ultima_atualizacao_ms) || 0;
       if (tsRemoto > (ultimaAtualizacaoRemota + 500)) {
+        if (syncDebounceTimer !== null || syncEmVoo > 0) return false;
         const tokAtual = obterTokenSessao() || sTok;
         const loadResp = await fetch('/api/erp-security', {
           method: 'POST',
@@ -2279,6 +2304,7 @@ create policy "Acesso seguro atalhos confeccao"
           if (loadData && loadData.sessionToken) {
             salvarTokenSessao(loadData.sessionToken);
           }
+          if (syncDebounceTimer !== null || syncEmVoo > 0) return false;
           if (loadData && loadData.sucesso && loadData.found && loadData.db) {
             ultimaAtualizacaoRemota = Number(loadData.ultima_atualizacao_ms) || tsRemoto || Date.now();
             if (typeof realtimeCallbackRegistrado === 'function') {
@@ -2942,6 +2968,7 @@ create policy "Acesso seguro atalhos confeccao"
     obterProvedorAtivo,
     isNuvemAtiva,
     obterEstadoSyncNuvem,
+    marcarSyncPendente,
     temSyncPendente,
     tentarReenviarPendente,
     verificarVersaoRemotaEPuxar,
