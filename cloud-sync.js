@@ -1811,6 +1811,24 @@ create policy "Acesso seguro atalhos confeccao"
       base.configFiscal.proximoNumero = Math.max(parseInt(base.configFiscal.proximoNumero, 10) || 1, maxNfEmitida + 1);
     }
 
+    // BLINDAGEM DE NUMERAÇÃO MONOTÔNICA: Contadores de Pedido/Orçamento nunca regridem no sync
+    base.config = Object.assign({}, (remoto && remoto.config) || {}, (local && local.config) || {});
+    const maxPedNum = (base.pedidos || []).reduce((m, p) => Math.max(m, parseInt(p && p.numero, 10) || 0), 100);
+    const maxOsNum = (base.ordensServico || []).reduce((m, o) => Math.max(m, parseInt(o && (o.pedidoNumero || o.numeroPedido), 10) || 0), 100);
+    const maxNfeNum = (base.notasFiscais || []).reduce((m, nf) => Math.max(m, parseInt(nf && (nf.pedidoNumero || nf.numeroPedido), 10) || 0), 100);
+    const pisoContadores = Math.max(
+      100,
+      maxPedNum,
+      maxOsNum,
+      maxNfeNum,
+      parseInt(local?.config?.ultimoNumeroPedido, 10) || 0,
+      parseInt(remoto?.config?.ultimoNumeroPedido, 10) || 0,
+      parseInt(local?.config?.ultimoNumeroOrcamento, 10) || 0,
+      parseInt(remoto?.config?.ultimoNumeroOrcamento, 10) || 0
+    );
+    base.config.ultimoNumeroPedido = pisoContadores;
+    base.config.ultimoNumeroOrcamento = pisoContadores;
+
     // Catálogos e estoques
     if (!Array.isArray(base.produtosBase) || base.produtosBase.length === 0) {
       base.produtosBase = remoto.produtosBase || local.produtosBase || [];
@@ -1828,6 +1846,7 @@ create policy "Acesso seguro atalhos confeccao"
       if (Array.isArray(base.notasFiscais)) local.notasFiscais = base.notasFiscais;
       if (Array.isArray(base.produtosBase)) local.produtosBase = base.produtosBase;
       if (Array.isArray(base.estoque)) local.estoque = base.estoque;
+      if (base.config) local.config = base.config;
     }
 
     return base;

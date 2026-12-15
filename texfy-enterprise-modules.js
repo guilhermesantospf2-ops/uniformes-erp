@@ -219,46 +219,214 @@
   let mrpPedidoIdSel = '';
   let mrpPerdaPct = 5;
 
+  function getSaldoEstoqueMrp(itemEst) {
+    if (!itemEst) return 0;
+    return Number(itemEst.saldoAtual ?? itemEst.quantidade ?? itemEst.saldo ?? 0) || 0;
+  }
+
+  function obterCompraMrpDoPedido(db, p) {
+    if (!db || !p || !Array.isArray(db.compras)) return null;
+    return db.compras.find(c => {
+      if (!c) return false;
+      const st = String(c.status || '').toLowerCase();
+      if (st === 'cancelado' || st === 'cancelada') return false;
+      if (p.mrpCompraGeradaId && c.id === p.mrpCompraGeradaId) return true;
+      return c.origem === 'MRP Têxtil' && (
+        (c.pedidoId && c.pedidoId === p.id) ||
+        (c.pedidoNumero != null && p.numero != null && String(c.pedidoNumero) === String(p.numero))
+      );
+    }) || null;
+  }
+
+  function calcularExplosaoMrpPedido(db, p, perdaPct) {
+    const qtdPecasTotal = getQtdPecasPedido(p);
+    const fatorPerda = 1 + ((Number(perdaPct) || 0) / 100);
+    const estoqueArr = Array.isArray(db?.estoque) ? db.estoque : (Array.isArray(db?.insumos) ? db.insumos : []);
+    const mapaLinhas = new Map();
+
+    const adicionarLinha = (chave, dados) => {
+      if (!mapaLinhas.has(chave)) {
+        mapaLinhas.set(chave, {
+          ...dados,
+          necBruta: Number((Number(dados.necBruta) || 0).toFixed(2)),
+          saldoAtual: Number((Number(dados.saldoAtual) || 0).toFixed(2)),
+          consumidoNaBaixa: Number((Number(dados.consumidoNaBaixa) || 0).toFixed(2)),
+          falta: Number((Number(dados.falta) || 0).toFixed(2)),
+          _temFaltaBaixaRegistrada: !!dados._temFaltaBaixaRegistrada
+        });
+        return;
+      }
+      const atual = mapaLinhas.get(chave);
+      atual.necBruta = Number((atual.necBruta + (Number(dados.necBruta) || 0)).toFixed(2));
+      atual.consumidoNaBaixa = Number((atual.consumidoNaBaixa + (Number(dados.consumidoNaBaixa) || 0)).toFixed(2));
+      if (dados._temFaltaBaixaRegistrada || atual._temFaltaBaixaRegistrada) {
+        atual._temFaltaBaixaRegistrada = true;
+        atual.falta = Number((atual.falta + (Number(dados.falta) || 0)).toFixed(2));
+      } else {
+        atual.falta = Math.max(0, Number((atual.necBruta - atual.saldoAtual).toFixed(2)));
+      }
+    };
+
+    const isItemVestuario = (it) => !!(it && (it.isVestuarioPronto || it.modoOrigemMaterial === 'vestuario_pronto'));
+    const isItemTecidoEst = (it) => !isItemVestuario(it) && !!(it && (it.utilizarEstoque || it.modoOrigemMaterial === 'tecido_estoque'));
+    const isEstVestuario = (e) => !!(e && (e.categoria === 'Vestuário Pronto' || e.tipo === 'vestuario_pronto'));
+
+    if (p && Array.isArray(p.itens) && p.itens.length > 0) {
+      p.itens.forEach((it, idx) => {
+        const qtdIt = Number(it.grade?.total || it.quantidade || 0) || 0;
+
+        if (isItemVestuario(it)) {
+          const matchEst = estoqueArr.find(e =>
+            (it.estoqueItemId && e.id === it.estoqueItemId) ||
+            (it.estoqueItemDesc && String(e.descricao || e.nome || '').toLowerCase() === String(it.estoqueItemDesc).toLowerCase())
+          );
+          const desc = matchEst?.descricao || matchEst?.nome || it.estoqueItemDesc || it.produtoNome || `Peça Pronta #${idx + 1}`;
+          const saldoAtual = getSaldoEstoqueMrp(matchEst);
+          const necBruta = qtdIt;
+          const temBaixaReg = !!(p.estoqueJaDeduzido && it.estoqueFaltaNaBaixa != null);
+          const falta = temBaixaReg ? Math.max(0, Number(it.estoqueFaltaNaBaixa)) : Math.max(0, necBruta - saldoAtual);
+          const consumidoNaBaixa = temBaixaReg ? (Number(it.estoqueConsumidoNaBaixa) || 0) : 0;
+          const custoUnit = Number(matchEst?.custoMedioUnitario || it.custoUnitarioEstoque || 0);
+          const chave = `vest:${matchEst?.id || it.estoqueItemId || desc.toLowerCase()}`;
+
+          adicionarLinha(chave, {
+            nome: `${desc} (Peça Pronta)`,
+            tipo: 'Vestuário Pronto',
+            origemTag: 'Peça Pronta do Estoque',
+            estoqueItemId: matchEst?.id || it.estoqueItemId || '',
+            consumoUnit: 1,
+            un: 'UN',
+            necBruta,
+            saldoAtual,
+            consumidoNaBaixa,
+            falta,
+            custoUnitario: custoUnit,
+            _temFaltaBaixaRegistrada: temBaixaReg
+          });
+          return;
+        }
+
+        if (isItemTecidoEst(it)) {
+          const matchEst = estoqueArr.find(e =>
+            (it.estoqueItemId && e.id === it.estoqueItemId) ||
+            (!isEstVestuario(e) && it.estoqueItemDesc && String(e.descricao || e.nome || '').toLowerCase() === String(it.estoqueItemDesc).toLowerCase())
+          );
+          const unRaw = String(matchEst?.unidade || it.unidadeTecido || 'kg').toLowerCase();
+          const un = (unRaw === 'metro' || unRaw === 'metros' || unRaw === 'm') ? 'M' : (unRaw === 'un' ? 'UN' : 'KG');
+          const consPadrao = (un === 'M') ? 0.75 : 0.28;
+          const necBruta = Number(it.consumoTotalTecido) > 0
+            ? Number(Number(it.consumoTotalTecido).toFixed(2))
+            : Number((qtdIt * (Number(it.consumoTecido) || consPadrao) * fatorPerda).toFixed(2));
+          const consumoUnit = qtdIt > 0 ? Number((necBruta / qtdIt).toFixed(3)) : Number((Number(it.consumoTecido) || consPadrao).toFixed(3));
+          const saldoAtual = getSaldoEstoqueMrp(matchEst);
+          const temBaixaReg = !!(p.estoqueJaDeduzido && it.estoqueFaltaNaBaixa != null);
+          const falta = temBaixaReg
+            ? Math.max(0, Number(Number(it.estoqueFaltaNaBaixa).toFixed(2)))
+            : Math.max(0, Number((necBruta - saldoAtual).toFixed(2)));
+          const consumidoNaBaixa = temBaixaReg ? (Number(it.estoqueConsumidoNaBaixa) || 0) : 0;
+          const desc = matchEst?.descricao || matchEst?.nome || it.estoqueItemDesc || `Malha / Tecido (${it.corTecido || it.produtoNome || 'Estoque'})`;
+          const custoUnit = Number(matchEst?.custoMedioUnitario || it.custoTecidoKg || 0);
+          const chave = `tec:${matchEst?.id || it.estoqueItemId || desc.toLowerCase()}`;
+
+          adicionarLinha(chave, {
+            nome: desc,
+            tipo: 'Tecido',
+            origemTag: 'Tecido do Estoque',
+            estoqueItemId: matchEst?.id || it.estoqueItemId || '',
+            consumoUnit,
+            un,
+            necBruta,
+            saldoAtual,
+            consumidoNaBaixa,
+            falta,
+            custoUnitario: custoUnit,
+            _temFaltaBaixaRegistrada: temBaixaReg
+          });
+        }
+      });
+    } else if (p) {
+      // Pedido legado sem p.itens: considera apenas se estiver explicitamente vinculado ao estoque
+      if (p.isVestuarioPronto || p.modoOrigemMaterial === 'vestuario_pronto') {
+        const matchEst = estoqueArr.find(e => p.estoqueItemId && e.id === p.estoqueItemId);
+        const saldoAtual = getSaldoEstoqueMrp(matchEst);
+        const falta = Math.max(0, qtdPecasTotal - saldoAtual);
+        adicionarLinha('legado:vest', {
+          nome: `${matchEst?.descricao || p.produtoNome || 'Peça Pronta'} (Peça Pronta)`,
+          tipo: 'Vestuário Pronto',
+          origemTag: 'Peça Pronta do Estoque',
+          estoqueItemId: matchEst?.id || p.estoqueItemId || '',
+          consumoUnit: 1,
+          un: 'UN',
+          necBruta: qtdPecasTotal,
+          saldoAtual,
+          consumidoNaBaixa: 0,
+          falta,
+          custoUnitario: Number(matchEst?.custoMedioUnitario || 0)
+        });
+      } else if (p.utilizarEstoque || p.modoOrigemMaterial === 'tecido_estoque') {
+        const matchEst = estoqueArr.find(e =>
+          (p.estoqueItemId && e.id === p.estoqueItemId) ||
+          (!isEstVestuario(e) && (String(e.descricao || e.nome || '').toLowerCase().includes('malha') || String(e.descricao || e.nome || '').toLowerCase().includes('tecido')))
+        );
+        const unRaw = String(matchEst?.unidade || p.unidadeTecido || 'kg').toLowerCase();
+        const un = (unRaw === 'metro' || unRaw === 'metros' || unRaw === 'm') ? 'M' : (unRaw === 'un' ? 'UN' : 'KG');
+        const consPadrao = (un === 'M') ? 0.75 : 0.28;
+        const saldoAtual = getSaldoEstoqueMrp(matchEst);
+        const necBruta = Number((qtdPecasTotal * consPadrao * fatorPerda).toFixed(2));
+        adicionarLinha('legado:tec', {
+          nome: matchEst?.descricao || 'Malha / Tecido Principal (kg)',
+          tipo: 'Tecido',
+          origemTag: 'Tecido do Estoque',
+          estoqueItemId: matchEst?.id || p.estoqueItemId || '',
+          consumoUnit: consPadrao,
+          un,
+          necBruta,
+          saldoAtual,
+          consumidoNaBaixa: 0,
+          falta: Math.max(0, Number((necBruta - saldoAtual).toFixed(2))),
+          custoUnitario: Number(matchEst?.custoMedioUnitario || 0)
+        });
+      }
+    }
+
+    const linhas = Array.from(mapaLinhas.values());
+    const faltantes = linhas.filter(l => l.falta > 0);
+    return { qtdPecas: qtdPecasTotal, linhas, faltantes };
+  }
+
   function renderHtmlMrpTextil(db, pedidosAtivos) {
     if (!mrpPedidoIdSel && pedidosAtivos.length > 0) mrpPedidoIdSel = pedidosAtivos[0].id;
     const p = pedidosAtivos.find(x => x.id === mrpPedidoIdSel) || pedidosAtivos[0];
-    const qtdPecas = getQtdPecasPedido(p);
-    const fatorPerda = 1 + (Number(mrpPerdaPct) / 100);
+    if (p) mrpPedidoIdSel = p.id;
 
-    // Consumo padrão têxtil estimado (ou ficha salva no produto)
-    const itensConsumo = [
-      { nome: 'Malha / Tecido Principal (kg)', tipo: 'Tecido', consumoUnit: 0.28, un: 'KG' },
-      { nome: 'Gola / Punho Retilínea (un)', tipo: 'Aviamento', consumoUnit: 1, un: 'UN' },
-      { nome: 'Linha / Fio Overlock e Reta (cones)', tipo: 'Aviamento', consumoUnit: 0.02, un: 'UN' },
-      { nome: 'Etiqueta Composição + Marca (un)', tipo: 'Aviamento', consumoUnit: 2, un: 'UN' },
-      { nome: 'Embalagem Individual Saco PP (un)', tipo: 'Embalagem', consumoUnit: 1, un: 'UN' }
-    ];
+    const { qtdPecas, linhas, faltantes } = calcularExplosaoMrpPedido(db, p, mrpPerdaPct);
+    const compraExistente = p ? obterCompraMrpDoPedido(db, p) : null;
+    const codigoExistente = compraExistente ? (compraExistente.codigo || compraExistente.id) : '';
 
-    const estoqueArr = Array.isArray(db.estoque) ? db.estoque : (Array.isArray(db.insumos) ? db.insumos : []);
-
-    const linhas = itensConsumo.map(ic => {
-      const necBruta = Number((qtdPecas * ic.consumoUnit * fatorPerda).toFixed(2));
-      const matchEst = estoqueArr.find(e => {
-        const n = String(e.nome || e.item || e.descricao || '').toLowerCase();
-        const kw = ic.tipo === 'Tecido' ? 'malha' : ic.nome.split(' ')[0].toLowerCase();
-        return n.includes(kw) || n.includes(ic.tipo.toLowerCase());
-      });
-      const saldoAtual = Number(matchEst?.quantidade ?? matchEst?.saldo ?? 0);
-      const falta = Math.max(0, Number((necBruta - saldoAtual).toFixed(2)));
-      return { ...ic, necBruta, saldoAtual, falta };
-    });
-
-    const faltantes = linhas.filter(l => l.falta > 0);
+    const btnAttrDisabled = (compraExistente || faltantes.length === 0) ? 'disabled' : '';
+    const btnBg = compraExistente ? '#dcfce7' : (faltantes.length > 0 ? '#dc2626' : '#94a3b8');
+    const btnColor = compraExistente ? '#166534' : '#ffffff';
+    const btnBorder = compraExistente ? '#86efac' : btnBg;
+    const btnTexto = compraExistente
+      ? `✅ Ordem de Compra Gerada (#${codigoExistente})`
+      : (faltantes.length > 0
+        ? `🛒 Gerar Compra dos Faltantes (${faltantes.length})`
+        : '✅ Sem Faltantes para Comprar');
 
     return `
       <div class="card" style="padding: 16px; margin-bottom: 16px;">
-        <div style="display: grid; grid-template-columns: 2fr 0.8fr 1.2fr; gap: 12px; align-items: end;">
+        <div style="display: grid; grid-template-columns: 2fr 0.8fr 1.35fr; gap: 12px; align-items: end;">
           <div class="form-group" style="margin-bottom:0;">
             <label class="form-label">Selecionar Pedido para Explosão de Matéria-Prima (MRP)</label>
             <select id="mrpSelectPedido" class="form-select font-bold">
-              ${pedidosAtivos.length === 0 ? '<option value="">Nenhum pedido ativo</option>' : pedidosAtivos.map(ped => `
-                <option value="${ped.id}" ${p?.id === ped.id ? 'selected' : ''}>Pedido #${ped.numero} — ${ped.clienteNome} (${getQtdPecasPedido(ped)} peças)</option>
-              `).join('')}
+              ${pedidosAtivos.length === 0 ? '<option value="">Nenhum pedido ativo</option>' : pedidosAtivos.map(ped => {
+                const compraPed = obterCompraMrpDoPedido(db, ped);
+                const { faltantes: faltPed } = calcularExplosaoMrpPedido(db, ped, mrpPerdaPct);
+                const sufixo = compraPed
+                  ? ` — [OC Gerada #${compraPed.codigo || compraPed.id}]`
+                  : (faltPed.length > 0 ? ` — [⚠️ Faltam ${faltPed.length} item(ns)]` : '');
+                return `<option value="${ped.id}" ${p?.id === ped.id ? 'selected' : ''}>Pedido #${ped.numero} — ${ped.clienteNome} (${getQtdPecasPedido(ped)} peças)${sufixo}</option>`;
+              }).join('')}
             </select>
           </div>
           <div class="form-group" style="margin-bottom:0;">
@@ -266,11 +434,16 @@
             <input type="number" id="mrpInputPerda" class="form-input text-mono" min="0" max="30" step="1" value="${mrpPerdaPct}">
           </div>
           <div>
-            <button type="button" class="btn btn-primary btn-sm" id="btnGerarCompraMrp" ${faltantes.length === 0 ? 'disabled' : ''} style="width: 100%; font-weight: 800; background: ${faltantes.length > 0 ? '#dc2626' : '#94a3b8'}; border-color: ${faltantes.length > 0 ? '#dc2626' : '#94a3b8'};">
-              🛒 Gerar Compra dos Faltantes (${faltantes.length})
+            <button type="button" class="btn btn-primary btn-sm" id="btnGerarCompraMrp" ${btnAttrDisabled} style="width: 100%; font-weight: 800; background: ${btnBg}; color: ${btnColor}; border-color: ${btnBorder}; ${compraExistente ? 'cursor: not-allowed; opacity: 0.95;' : ''}">
+              ${btnTexto}
             </button>
           </div>
         </div>
+        ${compraExistente ? `
+          <div style="margin-top: 10px; padding: 8px 12px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 6px; font-size: 11.5px; color: #166534;">
+            🔒 <strong>Trava contra duplicidade ativa:</strong> A ordem de compra <strong>#${codigoExistente}</strong> já foi gerada para o Pedido #${p.numero} em ${compraExistente.data || 'hoje'} (${compraExistente.status || 'Pendente'}).
+          </div>
+        ` : ''}
       </div>
 
       <div class="card" style="padding: 0; overflow: hidden;">
@@ -286,12 +459,26 @@
               </tr>
             </thead>
             <tbody>
-              ${linhas.map(l => `
+              ${linhas.length === 0 ? `
                 <tr>
-                  <td><strong>${l.nome}</strong></td>
+                  <td colspan="5" style="text-align: center; padding: 28px; color: #64748b;">
+                    ${p
+                      ? 'Este pedido não possui itens vinculados ao estoque (Tecido do Estoque ou Peça Pronta do Estoque).'
+                      : 'Selecione um pedido ativo acima para visualizar a explosão de matéria-prima.'}
+                  </td>
+                </tr>
+              ` : linhas.map(l => `
+                <tr>
+                  <td>
+                    <strong>${l.nome}</strong>
+                    ${l.origemTag ? `<div style="font-size: 10px; color: #64748b; font-weight: 600;">${l.origemTag}</div>` : ''}
+                  </td>
                   <td class="text-mono">${l.consumoUnit} ${l.un}</td>
                   <td class="text-mono" style="font-weight: 800;">${l.necBruta} ${l.un}</td>
-                  <td class="text-mono">${l.saldoAtual} ${l.un}</td>
+                  <td class="text-mono">
+                    ${l.saldoAtual} ${l.un}
+                    ${l.consumidoNaBaixa > 0 ? `<div style="font-size: 10px; color: #0369a1;">Baixado no pedido: ${l.consumidoNaBaixa} ${l.un}</div>` : ''}
+                  </td>
                   <td>
                     ${l.falta > 0
                       ? `<span style="background: #fee2e2; color: #b91c1c; padding: 3px 8px; border-radius: 99px; font-size: 11px; font-weight: 800;">⚠️ Falta ${l.falta} ${l.un}</span>`
@@ -317,21 +504,67 @@
       renderizarFaccoesMrp();
     });
     contentArea.querySelector('#btnGerarCompraMrp')?.addEventListener('click', () => {
-      const p = pedidosAtivos.find(x => x.id === mrpPedidoIdSel);
+      const p = pedidosAtivos.find(x => x.id === mrpPedidoIdSel) || pedidosAtivos[0];
       if (!p) return;
+
+      const compraJaGerada = obterCompraMrpDoPedido(db, p);
+      if (compraJaGerada) {
+        toast(`Ordem de compra #${compraJaGerada.codigo || compraJaGerada.id} já foi gerada para o Pedido #${p.numero}.`, 'yellow');
+        renderizarFaccoesMrp();
+        return;
+      }
+
+      const { faltantes } = calcularExplosaoMrpPedido(db, p, mrpPerdaPct);
+      if (faltantes.length === 0) {
+        toast(`Não há insumos faltantes para o Pedido #${p.numero}.`, 'blue');
+        return;
+      }
+
       if (!Array.isArray(db.compras)) db.compras = [];
-      db.compras.unshift({
-        id: 'comp_mrp_' + Date.now(),
+      const sufixoPedido = String(p.numero || '0').replace(/[^a-zA-Z0-9]/g, '') || '0';
+      const codigoCompra = `COM-MRP-${sufixoPedido}-${String(Date.now()).slice(-4)}`;
+      const resumoItens = faltantes.map(f => `${f.nome} (${f.falta} ${String(f.un || 'un').toLowerCase()})`).join(' • ');
+      const valorEstimado = Number(faltantes.reduce((acc, f) => acc + ((Number(f.falta) || 0) * (Number(f.custoUnitario) || 0)), 0).toFixed(2));
+
+      const novaCompraMrp = {
+        id: codigoCompra,
+        codigo: codigoCompra,
+        pedidoId: p.id,
+        pedidoNumero: p.numero,
         data: new Date().toISOString().slice(0, 10),
         fornecedor: 'Reposição Automática MRP',
-        descricao: `Insumos MRP Pedido #${p.numero} (${getQtdPecasPedido(p)} pçs + ${mrpPerdaPct}% perda)`,
+        itens: resumoItens,
+        itensFaltantes: faltantes.map(f => ({
+          estoqueItemId: f.estoqueItemId || '',
+          nome: f.nome,
+          tipo: f.tipo,
+          falta: f.falta,
+          qtdRecebida: 0,
+          qtdDestinadaFalta: 0,
+          statusItem: 'Pendente',
+          un: f.un,
+          custoUnitario: Number(f.custoUnitario) || 0
+        })),
+        categoria: 'Matéria-Prima / MRP',
+        centroCusto: 'CC-06',
+        descricao: `Insumos faltantes MRP Pedido #${p.numero} (${resumoItens})`,
         status: 'Pendente',
+        lancadoEstoque: false,
         valorTotal: 0,
-        origem: 'MRP Têxtil'
-      });
-      registrarAuditoria('Ordem de Compra MRP', 'MRP Têxtil', `Gerada solicitação de compra de insumos faltantes para Pedido #${p.numero}`);
+        valorEstimado,
+        origem: 'MRP Têxtil',
+        ultimaModificacaoMs: Date.now()
+      };
+
+      db.compras.unshift(novaCompraMrp);
+      p.mrpCompraGeradaId = novaCompraMrp.id;
+      p.mrpCompraGeradaCodigo = novaCompraMrp.codigo;
+      p.ultimaModificacaoMs = Date.now();
+
+      registrarAuditoria('Ordem de Compra MRP', 'MRP Têxtil', `Gerada ordem ${novaCompraMrp.codigo} para Pedido #${p.numero}: ${resumoItens}`);
       saveDb();
-      toast(`Solicitação de compra gerada na aba Compras para o Pedido #${p.numero}!`, 'green');
+      toast(`Ordem de compra #${novaCompraMrp.codigo} gerada para o Pedido #${p.numero}!`, 'green');
+      renderizarFaccoesMrp();
     });
   }
 
@@ -904,52 +1137,901 @@
     });
   }
 
-  function renderSubCurvaAbc(box, db) {
-    const porCliente = {};
-    const porProduto = {};
-    (db.pedidos || []).filter(p => p.status !== 'Cancelado').forEach(p => {
-      const v = Number(p.valorTotalVenda || p.valorTotal || 0);
-      const cli = p.clienteNome || 'Consumidor';
-      porCliente[cli] = (porCliente[cli] || 0) + v;
-      const prod = p.produtoNome || p.itens?.[0]?.produtoNome || 'Uniformes';
-      porProduto[prod] = (porProduto[prod] || 0) + v;
-    });
+  let filtroPeriodoAbc = 'todos'; // 'mes_atual' | 'mes_anterior' | 'ultimos_30' | 'ano_atual' | 'todos' | 'custom'
+  let filtroDataInicioAbc = '';
+  let filtroDataFimAbc = '';
 
-    const topCli = Object.entries(porCliente).sort((a, b) => b[1] - a[1]).slice(0, 8);
-    const topProd = Object.entries(porProduto).sort((a, b) => b[1] - a[1]).slice(0, 8);
-    const totalCli = topCli.reduce((s, x) => s + x[1], 0) || 1;
-    const totalProd = topProd.reduce((s, x) => s + x[1], 0) || 1;
+  function escAbc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
 
-    box.innerHTML = `
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px;">
-        <div class="card" style="padding: 16px;">
-          <h3 style="margin:0 0 12px;font-size:14px;font-weight:800;">🏆 Curva ABC — Top Clientes</h3>
-          ${topCli.map(([nome, val], i) => {
-            const pct = ((val / totalCli) * 100).toFixed(1);
-            return `<div style="margin-bottom:10px;">
-              <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;">
-                <span><strong>${i + 1}. ${nome}</strong></span>
-                <span class="text-mono"><strong>${fmtMoeda(val)}</strong> (${pct}%)</span>
-              </div>
-              <div style="height:7px;background:#e2e8f0;border-radius:99px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:#0f172a;"></div></div>
-            </div>`;
-          }).join('') || '<div style="color:#64748b;font-size:12px;">Sem dados de pedidos.</div>'}
+  function normalizarDataIsoAbc(dataStr) {
+    if (!dataStr) return '';
+    const s = String(dataStr).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.substring(0, 10);
+    if (/^\d{2}\/\d{2}\/\d{4}/.test(s)) {
+      return `${s.substring(6, 10)}-${s.substring(3, 5)}-${s.substring(0, 2)}`;
+    }
+    return '';
+  }
+
+  function formatarDataBrAbc(dataStr) {
+    const iso = normalizarDataIsoAbc(dataStr);
+    if (!iso) return '—';
+    return `${iso.substring(8, 10)}/${iso.substring(5, 7)}/${iso.substring(0, 4)}`;
+  }
+
+  function obterIntervaloAbc() {
+    const agora = new Date();
+    const fmtIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const hojeIso = fmtIso(agora);
+
+    if (filtroPeriodoAbc === 'mes_atual') {
+      const inicio = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}-01`;
+      const fim = fmtIso(new Date(agora.getFullYear(), agora.getMonth() + 1, 0));
+      return { inicio, fim, rotulo: `Este Mês (${formatarDataBrAbc(inicio)} a ${formatarDataBrAbc(fim)})` };
+    }
+    if (filtroPeriodoAbc === 'mes_anterior') {
+      const inicio = fmtIso(new Date(agora.getFullYear(), agora.getMonth() - 1, 1));
+      const fim = fmtIso(new Date(agora.getFullYear(), agora.getMonth(), 0));
+      return { inicio, fim, rotulo: `Mês Anterior (${formatarDataBrAbc(inicio)} a ${formatarDataBrAbc(fim)})` };
+    }
+    if (filtroPeriodoAbc === 'ultimos_30') {
+      const d = new Date(agora);
+      d.setDate(d.getDate() - 29);
+      const inicio = fmtIso(d);
+      return { inicio, fim: hojeIso, rotulo: `Últimos 30 Dias (${formatarDataBrAbc(inicio)} a ${formatarDataBrAbc(hojeIso)})` };
+    }
+    if (filtroPeriodoAbc === 'ano_atual') {
+      const inicio = `${agora.getFullYear()}-01-01`;
+      const fim = `${agora.getFullYear()}-12-31`;
+      return { inicio, fim, rotulo: `Este Ano (${agora.getFullYear()})` };
+    }
+    if (filtroPeriodoAbc === 'custom') {
+      const inicio = normalizarDataIsoAbc(filtroDataInicioAbc);
+      const fim = normalizarDataIsoAbc(filtroDataFimAbc);
+      let rotulo = 'Personalizado';
+      if (inicio && fim) rotulo = `${formatarDataBrAbc(inicio)} a ${formatarDataBrAbc(fim)}`;
+      else if (inicio) rotulo = `A partir de ${formatarDataBrAbc(inicio)}`;
+      else if (fim) rotulo = `Até ${formatarDataBrAbc(fim)}`;
+      return { inicio, fim, rotulo };
+    }
+    return { inicio: '', fim: '', rotulo: 'Todo o Período' };
+  }
+
+  function gerarCabecalhoImpressaoAbc(db, tituloRelatorio, periodoRotulo) {
+    const emp = db?.empresa || {};
+    const empNome = emp.nomeFantasia || emp.razaoSocial || 'Texfy ERP Têxtil';
+    const empRazao = emp.razaoSocial && emp.razaoSocial !== empNome ? emp.razaoSocial : '';
+    const emitidoEm = new Date().toLocaleString('pt-BR');
+    return `
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 12px;">
+        <div style="display: flex; gap: 10px; align-items: center;">
+          ${emp.logoUrl ? `<img src="${escAbc(emp.logoUrl)}" alt="Logo" style="max-height: 44px; max-width: 100px; object-fit: contain;">` : ''}
+          <div>
+            <div style="font-size: 15px; font-weight: 800; color: #0f172a;">${escAbc(empNome)}</div>
+            ${empRazao ? `<div style="font-size: 10px; color: #475569;">${escAbc(empRazao)}</div>` : ''}
+            <div style="font-size: 9.5px; color: #475569; margin-top: 2px;">
+              ${emp.cnpj ? `CNPJ: ${escAbc(emp.cnpj)}` : ''}
+              ${emp.telefone ? ` • Tel: ${escAbc(emp.telefone)}` : ''}
+              ${emp.cidade ? ` • ${escAbc(emp.cidade)}${emp.uf ? '/' + escAbc(emp.uf) : ''}` : ''}
+            </div>
+          </div>
         </div>
-        <div class="card" style="padding: 16px;">
-          <h3 style="margin:0 0 12px;font-size:14px;font-weight:800;">👕 Curva ABC — Top Produtos</h3>
-          ${topProd.map(([nome, val], i) => {
-            const pct = ((val / totalProd) * 100).toFixed(1);
-            return `<div style="margin-bottom:10px;">
-              <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;">
-                <span><strong>${i + 1}. ${nome}</strong></span>
-                <span class="text-mono"><strong>${fmtMoeda(val)}</strong> (${pct}%)</span>
-              </div>
-              <div style="height:7px;background:#e2e8f0;border-radius:99px;overflow:hidden;"><div style="width:${pct}%;height:100%;background:#0d9488;"></div></div>
-            </div>`;
-          }).join('') || '<div style="color:#64748b;font-size:12px;">Sem dados de produtos.</div>'}
+        <div style="text-align: right;">
+          <div style="font-size: 13px; font-weight: 900; color: #0f172a; text-transform: uppercase;">${escAbc(tituloRelatorio)}</div>
+          <div style="font-size: 10.5px; color: #1e40af; font-weight: 700; margin-top: 2px;">Período: ${escAbc(periodoRotulo)}</div>
+          <div style="font-size: 9.5px; color: #64748b; margin-top: 2px;">Emitido em: ${escAbc(emitidoEm)}</div>
         </div>
       </div>
     `;
+  }
+
+  function imprimirHtmlAbcLimpo(htmlCorpo, tituloDoc) {
+    const ERP = getERP();
+    if (typeof ERP.imprimirDocumentoIsolado === 'function') {
+      ERP.imprimirDocumentoIsolado(htmlCorpo, tituloDoc);
+      return;
+    }
+    const win = window.open('', '_blank', 'width=860,height=720');
+    if (win) {
+      win.document.write(`<html><head><title>${escAbc(tituloDoc)}</title><style>@page{size:A4 portrait;margin:10mm;}body{font-family:Arial,sans-serif;color:#0f172a;font-size:11px;}table{width:100%;border-collapse:collapse;}th,td{border:1px solid #cbd5e1;padding:5px 8px;font-size:10.5px;}th{background:#f1f5f9;}.text-mono{font-family:Consolas,monospace;}</style></head><body>${htmlCorpo}<script>window.onload=function(){window.print();}</script></body></html>`);
+      win.document.close();
+    }
+  }
+
+  function imprimirRelatorioAbcGeral(db, periodoRotulo, faturamentoTotal, qtdPedidosTotal, rankingClientes, rankingProdutos) {
+    const basePct = faturamentoTotal > 0 ? faturamentoTotal : 1;
+    const html = `
+      <div style="padding: 2px;">
+        ${gerarCabecalhoImpressaoAbc(db, 'Relatório Gerencial — Curva ABC (Clientes & Produtos)', periodoRotulo)}
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px;">
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700; text-transform: uppercase;">Faturamento do Período</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800; color: #0f172a; margin-top: 2px;">${fmtMoeda(faturamentoTotal)}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700; text-transform: uppercase;">Pedidos no Período</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800; color: #0f172a; margin-top: 2px;">${qtdPedidosTotal}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700; text-transform: uppercase;">Clientes Atendidos</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800; color: #0f172a; margin-top: 2px;">${rankingClientes.length}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700; text-transform: uppercase;">Produtos Vendidos</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800; color: #0f172a; margin-top: 2px;">${rankingProdutos.length}</div>
+          </div>
+        </div>
+
+        <div style="font-size: 12px; font-weight: 800; color: #0f172a; margin: 10px 0 6px;">🏆 Curva ABC — Clientes (${rankingClientes.length})</div>
+        <table style="margin-bottom: 14px;">
+          <thead>
+            <tr>
+              <th style="width: 34px; text-align: center;">#</th>
+              <th style="text-align: left;">Cliente</th>
+              <th style="width: 70px; text-align: right;">Pedidos</th>
+              <th style="width: 75px; text-align: right;">Peças</th>
+              <th style="width: 110px; text-align: right;">Total Comprado</th>
+              <th style="width: 75px; text-align: right;">% Fat.</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rankingClientes.length ? rankingClientes.map((c, idx) => `
+              <tr>
+                <td class="text-mono" style="text-align: center;">${idx + 1}</td>
+                <td><strong>${escAbc(c.nome)}</strong></td>
+                <td class="text-mono" style="text-align: right;">${c.qtdPedidos}</td>
+                <td class="text-mono" style="text-align: right;">${c.qtdPecas}</td>
+                <td class="text-mono" style="text-align: right; font-weight: 700;">${fmtMoeda(c.total)}</td>
+                <td class="text-mono" style="text-align: right;">${((c.total / basePct) * 100).toFixed(1)}%</td>
+              </tr>
+            `).join('') : '<tr><td colspan="6" style="text-align:center;color:#64748b;">Sem vendas no período.</td></tr>'}
+          </tbody>
+        </table>
+
+        <div style="font-size: 12px; font-weight: 800; color: #0f172a; margin: 10px 0 6px;">👕 Curva ABC — Produtos (${rankingProdutos.length})</div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 34px; text-align: center;">#</th>
+              <th style="text-align: left;">Produto / Modelo</th>
+              <th style="width: 75px; text-align: right;">Peças</th>
+              <th style="width: 75px; text-align: right;">Clientes</th>
+              <th style="width: 110px; text-align: right;">Faturamento</th>
+              <th style="width: 75px; text-align: right;">% Fat.</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rankingProdutos.length ? rankingProdutos.map((pr, idx) => `
+              <tr>
+                <td class="text-mono" style="text-align: center;">${idx + 1}</td>
+                <td><strong>${escAbc(pr.nome)}</strong></td>
+                <td class="text-mono" style="text-align: right;">${pr.qtdPecas}</td>
+                <td class="text-mono" style="text-align: right;">${pr.listaClientes.length}</td>
+                <td class="text-mono" style="text-align: right; font-weight: 700;">${fmtMoeda(pr.total)}</td>
+                <td class="text-mono" style="text-align: right;">${((pr.total / basePct) * 100).toFixed(1)}%</td>
+              </tr>
+            `).join('') : '<tr><td colspan="6" style="text-align:center;color:#64748b;">Sem produtos vendidos no período.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+    imprimirHtmlAbcLimpo(html, 'Relatorio_Curva_ABC');
+  }
+
+  function imprimirRelatorioClienteAbc(db, clienteObj, faturamentoTotal, periodoRotulo) {
+    const ticketMedio = clienteObj.qtdPedidos > 0 ? clienteObj.total / clienteObj.qtdPedidos : 0;
+    const pctFat = faturamentoTotal > 0 ? (clienteObj.total / faturamentoTotal) * 100 : 0;
+    const html = `
+      <div style="padding: 2px;">
+        ${gerarCabecalhoImpressaoAbc(db, `Detalhamento de Cliente — ${clienteObj.nome}`, periodoRotulo)}
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px;">
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">TOTAL COMPRADO</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800;">${fmtMoeda(clienteObj.total)}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">QTD. DE PEDIDOS</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800;">${clienteObj.qtdPedidos} pedidos (${clienteObj.qtdPecas} pçs)</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">TICKET MÉDIO</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800;">${fmtMoeda(ticketMedio)}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">% DO FATURAMENTO</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800;">${pctFat.toFixed(1)}%</div>
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 75px;">Nº Pedido</th>
+              <th style="width: 85px;">Data</th>
+              <th>Produtos / Peças</th>
+              <th style="width: 105px; text-align: right;">Valor Total</th>
+              <th style="width: 95px; text-align: center;">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${clienteObj.pedidos.map(ped => `
+              <tr>
+                <td class="text-mono"><strong>#${escAbc(ped.numero)}</strong></td>
+                <td class="text-mono">${escAbc(ped.dataBr)}</td>
+                <td>${escAbc(ped.resumoProdutos)} <span style="color:#475569;">(${ped.qtdPecas} pçs)</span></td>
+                <td class="text-mono" style="text-align: right; font-weight: 700;">${fmtMoeda(ped.valor)}</td>
+                <td style="text-align: center;">${escAbc(ped.status)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    imprimirHtmlAbcLimpo(html, `Curva_ABC_Cliente_${clienteObj.nome}`);
+  }
+
+  function imprimirRelatorioProdutoAbc(db, produtoObj, faturamentoTotal, periodoRotulo) {
+    const pctFat = faturamentoTotal > 0 ? (produtoObj.total / faturamentoTotal) * 100 : 0;
+    const baseProd = produtoObj.total > 0 ? produtoObj.total : 1;
+    const html = `
+      <div style="padding: 2px;">
+        ${gerarCabecalhoImpressaoAbc(db, `Detalhamento de Produto — ${produtoObj.nome}`, periodoRotulo)}
+        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px;">
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">FATURAMENTO TOTAL</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800;">${fmtMoeda(produtoObj.total)}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">QTD. DE PEÇAS</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800;">${produtoObj.qtdPecas} peças</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">% DO FATURAMENTO</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800;">${pctFat.toFixed(1)}%</div>
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Cliente</th>
+              <th>Pedidos (#)</th>
+              <th style="width: 90px; text-align: right;">Qtd. de Peças</th>
+              <th style="width: 110px; text-align: right;">Valor Total</th>
+              <th style="width: 85px; text-align: right;">% no Produto</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${produtoObj.listaClientes.map(cl => `
+              <tr>
+                <td><strong>${escAbc(cl.cliente)}</strong></td>
+                <td class="text-mono">${escAbc(cl.pedidosTexto)}</td>
+                <td class="text-mono" style="text-align: right;">${cl.qtdPecas} pçs</td>
+                <td class="text-mono" style="text-align: right; font-weight: 700;">${fmtMoeda(cl.valorTotal)}</td>
+                <td class="text-mono" style="text-align: right;">${((cl.valorTotal / baseProd) * 100).toFixed(1)}%</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    imprimirHtmlAbcLimpo(html, `Curva_ABC_Produto_${produtoObj.nome}`);
+  }
+
+  function imprimirRelatorioTodosClientesAbc(db, rankingClientes, faturamentoTotal, qtdPedidosTotal, periodoRotulo) {
+    if (!Array.isArray(rankingClientes) || rankingClientes.length === 0) {
+      toast('Não há clientes no período selecionado para imprimir.', 'amber');
+      return;
+    }
+    const basePct = faturamentoTotal > 0 ? faturamentoTotal : 1;
+    const totalPecasGeral = rankingClientes.reduce((acc, c) => acc + (Number(c.qtdPecas) || 0), 0);
+
+    const html = `
+      <div style="padding: 2px;">
+        <style>
+          .abc-lote-bloco { margin-bottom: 14px; }
+          .abc-lote-bloco.abc-lote-compacto { break-inside: avoid; page-break-inside: avoid; }
+          .abc-bloco-header {
+            background: #f1f5f9;
+            border: 1px solid #94a3b8;
+            border-bottom: none;
+            border-radius: 4px 4px 0 0;
+            padding: 6px 8px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            break-inside: avoid;
+            page-break-inside: avoid;
+            break-after: avoid;
+            page-break-after: avoid;
+          }
+          .abc-lote-tabela thead { display: table-header-group; }
+          .abc-lote-tabela tr { break-inside: avoid; page-break-inside: avoid; }
+        </style>
+        ${gerarCabecalhoImpressaoAbc(db, 'Extrato Detalhado — Curva ABC (Todos os Clientes)', periodoRotulo)}
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px;">
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">FATURAMENTO TOTAL</div>
+            <div class="text-mono" style="font-size: 12.5px; font-weight: 800;">${fmtMoeda(faturamentoTotal)}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">CLIENTES LISTADOS</div>
+            <div class="text-mono" style="font-size: 12.5px; font-weight: 800;">${rankingClientes.length}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">PEDIDOS NO PERÍODO</div>
+            <div class="text-mono" style="font-size: 12.5px; font-weight: 800;">${qtdPedidosTotal}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">TOTAL DE PEÇAS</div>
+            <div class="text-mono" style="font-size: 12.5px; font-weight: 800;">${totalPecasGeral} pçs</div>
+          </div>
+        </div>
+
+        ${rankingClientes.map((clienteObj, idx) => {
+          const ticketMedio = clienteObj.qtdPedidos > 0 ? clienteObj.total / clienteObj.qtdPedidos : 0;
+          const pctFat = (clienteObj.total / basePct) * 100;
+          const classeCompacto = clienteObj.pedidos.length <= 6 ? 'abc-lote-compacto' : '';
+          return `
+            <div class="abc-lote-bloco ${classeCompacto}">
+              <div class="abc-bloco-header">
+                <div>
+                  <div style="font-size: 11.5px; font-weight: 800; color: #0f172a;">
+                    #${idx + 1} • ${escAbc(clienteObj.nome)}
+                  </div>
+                  <div style="font-size: 9.5px; color: #475569; margin-top: 1px;">
+                    Pedidos: <strong>${clienteObj.qtdPedidos}</strong> (${clienteObj.qtdPecas} pçs) • Ticket Médio: <strong class="text-mono">${fmtMoeda(ticketMedio)}</strong>
+                  </div>
+                </div>
+                <div style="text-align: right; white-space: nowrap;">
+                  <div class="text-mono" style="font-size: 11.5px; font-weight: 800; color: #0f172a;">${fmtMoeda(clienteObj.total)}</div>
+                  <div class="text-mono" style="font-size: 9.5px; font-weight: 700; color: #059669;">${pctFat.toFixed(1)}% do faturamento</div>
+                </div>
+              </div>
+              <table class="abc-lote-tabela">
+                <thead>
+                  <tr>
+                    <th style="width: 68px;">Nº Pedido</th>
+                    <th style="width: 78px;">Data</th>
+                    <th>Produtos / Peças</th>
+                    <th style="width: 98px; text-align: right;">Valor Total</th>
+                    <th style="width: 88px; text-align: center;">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${clienteObj.pedidos.map(ped => `
+                    <tr>
+                      <td class="text-mono"><strong>#${escAbc(ped.numero)}</strong></td>
+                      <td class="text-mono">${escAbc(ped.dataBr)}</td>
+                      <td>${escAbc(ped.resumoProdutos)} <span style="color:#475569;">(${ped.qtdPecas} pçs)</span></td>
+                      <td class="text-mono" style="text-align: right; font-weight: 700;">${fmtMoeda(ped.valor)}</td>
+                      <td style="text-align: center;">${escAbc(ped.status)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+    imprimirHtmlAbcLimpo(html, 'Curva_ABC_Todos_Clientes_Detalhado');
+  }
+
+  function imprimirRelatorioTodosProdutosAbc(db, rankingProdutos, faturamentoTotal, qtdPedidosTotal, periodoRotulo) {
+    if (!Array.isArray(rankingProdutos) || rankingProdutos.length === 0) {
+      toast('Não há produtos no período selecionado para imprimir.', 'amber');
+      return;
+    }
+    const basePct = faturamentoTotal > 0 ? faturamentoTotal : 1;
+    const totalPecasGeral = rankingProdutos.reduce((acc, pr) => acc + (Number(pr.qtdPecas) || 0), 0);
+
+    const html = `
+      <div style="padding: 2px;">
+        <style>
+          .abc-lote-bloco { margin-bottom: 14px; }
+          .abc-lote-bloco.abc-lote-compacto { break-inside: avoid; page-break-inside: avoid; }
+          .abc-bloco-header {
+            background: #f0fdfa;
+            border: 1px solid #0d9488;
+            border-bottom: none;
+            border-radius: 4px 4px 0 0;
+            padding: 6px 8px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            break-inside: avoid;
+            page-break-inside: avoid;
+            break-after: avoid;
+            page-break-after: avoid;
+          }
+          .abc-lote-tabela thead { display: table-header-group; }
+          .abc-lote-tabela tr { break-inside: avoid; page-break-inside: avoid; }
+        </style>
+        ${gerarCabecalhoImpressaoAbc(db, 'Extrato Detalhado — Curva ABC (Todos os Produtos)', periodoRotulo)}
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px;">
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">FATURAMENTO TOTAL</div>
+            <div class="text-mono" style="font-size: 12.5px; font-weight: 800;">${fmtMoeda(faturamentoTotal)}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">PRODUTOS LISTADOS</div>
+            <div class="text-mono" style="font-size: 12.5px; font-weight: 800;">${rankingProdutos.length}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">PEDIDOS NO PERÍODO</div>
+            <div class="text-mono" style="font-size: 12.5px; font-weight: 800;">${qtdPedidosTotal}</div>
+          </div>
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 8px;">
+            <div style="font-size: 9px; color: #475569; font-weight: 700;">QTD. TOTAL DE PEÇAS</div>
+            <div class="text-mono" style="font-size: 12.5px; font-weight: 800;">${totalPecasGeral} pçs</div>
+          </div>
+        </div>
+
+        ${rankingProdutos.map((produtoObj, idx) => {
+          const pctFat = (produtoObj.total / basePct) * 100;
+          const baseProd = produtoObj.total > 0 ? produtoObj.total : 1;
+          const classeCompacto = produtoObj.listaClientes.length <= 6 ? 'abc-lote-compacto' : '';
+          return `
+            <div class="abc-lote-bloco ${classeCompacto}">
+              <div class="abc-bloco-header">
+                <div>
+                  <div style="font-size: 11.5px; font-weight: 800; color: #0f172a;">
+                    #${idx + 1} • ${escAbc(produtoObj.nome)}
+                  </div>
+                  <div style="font-size: 9.5px; color: #475569; margin-top: 1px;">
+                    Qtd. de Peças: <strong>${produtoObj.qtdPecas} pçs</strong> • Clientes compradores: <strong>${produtoObj.listaClientes.length}</strong>
+                  </div>
+                </div>
+                <div style="text-align: right; white-space: nowrap;">
+                  <div class="text-mono" style="font-size: 11.5px; font-weight: 800; color: #0f172a;">${fmtMoeda(produtoObj.total)}</div>
+                  <div class="text-mono" style="font-size: 9.5px; font-weight: 700; color: #0f766e;">${pctFat.toFixed(1)}% do faturamento</div>
+                </div>
+              </div>
+              <table class="abc-lote-tabela">
+                <thead>
+                  <tr>
+                    <th>Cliente</th>
+                    <th>Pedidos (#)</th>
+                    <th style="width: 88px; text-align: right;">Qtd. de Peças</th>
+                    <th style="width: 105px; text-align: right;">Valor Total</th>
+                    <th style="width: 82px; text-align: right;">% no Produto</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${produtoObj.listaClientes.map(cl => `
+                    <tr>
+                      <td><strong>${escAbc(cl.cliente)}</strong></td>
+                      <td class="text-mono">${escAbc(cl.pedidosTexto)}</td>
+                      <td class="text-mono" style="text-align: right;">${cl.qtdPecas} pçs</td>
+                      <td class="text-mono" style="text-align: right; font-weight: 700;">${fmtMoeda(cl.valorTotal)}</td>
+                      <td class="text-mono" style="text-align: right;">${((cl.valorTotal / baseProd) * 100).toFixed(1)}%</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+    imprimirHtmlAbcLimpo(html, 'Curva_ABC_Todos_Produtos_Detalhado');
+  }
+
+  function abrirModalDetalheClienteAbc(db, clienteObj, faturamentoTotal, periodoRotulo) {
+    const ERP = getERP();
+    if (typeof ERP.criarModalCamada !== 'function') return;
+    const ticketMedio = clienteObj.qtdPedidos > 0 ? clienteObj.total / clienteObj.qtdPedidos : 0;
+    const pctFat = faturamentoTotal > 0 ? (clienteObj.total / faturamentoTotal) * 100 : 0;
+
+    const modalEl = ERP.criarModalCamada(`
+      <div class="modal-overlay active">
+        <div class="modal-box" style="max-width: 860px; width: 95vw; max-height: 90vh; display: flex; flex-direction: column;">
+          <div class="modal-header" style="background: #0f172a; color: #ffffff;">
+            <div>
+              <div class="modal-title" style="color: #ffffff;">🏆 Cliente: ${escAbc(clienteObj.nome)}</div>
+              <div style="font-size: 11px; color: #cbd5e1; margin-top: 2px;">Período: ${escAbc(periodoRotulo)}</div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <button type="button" class="btn btn-primary btn-sm" id="btnImprimirModalClienteAbc">🖨️ Imprimir</button>
+              <button type="button" class="modal-close" onclick="window.ERP.fecharModal()" style="color: #ffffff;">&times;</button>
+            </div>
+          </div>
+          <div class="modal-body" style="padding: 18px; overflow-y: auto;">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px;">
+              <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px;">
+                <div style="font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">Total Comprado</div>
+                <div class="text-mono" style="font-size: 16px; font-weight: 800; color: #0f172a; margin-top: 3px;">${fmtMoeda(clienteObj.total)}</div>
+              </div>
+              <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px;">
+                <div style="font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">Qtd. de Pedidos</div>
+                <div class="text-mono" style="font-size: 16px; font-weight: 800; color: #0f172a; margin-top: 3px;">${clienteObj.qtdPedidos} <span style="font-size: 11px; color: #64748b; font-weight: 600;">(${clienteObj.qtdPecas} pçs)</span></div>
+              </div>
+              <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px;">
+                <div style="font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">Ticket Médio</div>
+                <div class="text-mono" style="font-size: 16px; font-weight: 800; color: #0284c7; margin-top: 3px;">${fmtMoeda(ticketMedio)}</div>
+              </div>
+              <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px;">
+                <div style="font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">% do Faturamento</div>
+                <div class="text-mono" style="font-size: 16px; font-weight: 800; color: #059669; margin-top: 3px;">${pctFat.toFixed(1)}%</div>
+              </div>
+            </div>
+
+            <div class="table-wrapper" style="margin: 0; overflow-x: auto;">
+              <table class="erp-table" style="width: 100% !important; min-width: 0 !important; max-width: 100% !important;">
+                <thead>
+                  <tr>
+                    <th style="width: 90px;">Nº Pedido</th>
+                    <th style="width: 100px;">Data</th>
+                    <th>Produtos / Peças</th>
+                    <th style="width: 120px; text-align: right;">Valor Total</th>
+                    <th style="width: 115px; text-align: center;">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${clienteObj.pedidos.map(ped => `
+                    <tr>
+                      <td class="text-mono"><strong>#${escAbc(ped.numero)}</strong></td>
+                      <td class="text-mono">${escAbc(ped.dataBr)}</td>
+                      <td style="white-space: normal;">
+                        <strong>${escAbc(ped.resumoProdutos)}</strong>
+                        <span style="font-size: 11px; color: #64748b;"> (${ped.qtdPecas} pçs)</span>
+                      </td>
+                      <td class="text-mono" style="text-align: right; font-weight: 700;">${fmtMoeda(ped.valor)}</td>
+                      <td style="text-align: center;">
+                        <span class="status-pill ${ped.status === 'Finalizado' || ped.status === 'Entregue' ? 'status-green' : 'status-blue'}" style="font-size: 10px;">
+                          ${escAbc(ped.status)}
+                        </span>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="window.ERP.fecharModal()">Fechar</button>
+          </div>
+        </div>
+      </div>
+    `);
+
+    modalEl.querySelector('#btnImprimirModalClienteAbc')?.addEventListener('click', () => {
+      imprimirRelatorioClienteAbc(db, clienteObj, faturamentoTotal, periodoRotulo);
+    });
+  }
+
+  function abrirModalDetalheProdutoAbc(db, produtoObj, faturamentoTotal, periodoRotulo) {
+    const ERP = getERP();
+    if (typeof ERP.criarModalCamada !== 'function') return;
+    const pctFat = faturamentoTotal > 0 ? (produtoObj.total / faturamentoTotal) * 100 : 0;
+    const baseProd = produtoObj.total > 0 ? produtoObj.total : 1;
+
+    const modalEl = ERP.criarModalCamada(`
+      <div class="modal-overlay active">
+        <div class="modal-box" style="max-width: 860px; width: 95vw; max-height: 90vh; display: flex; flex-direction: column;">
+          <div class="modal-header" style="background: #0f766e; color: #ffffff;">
+            <div>
+              <div class="modal-title" style="color: #ffffff;">👕 Produto: ${escAbc(produtoObj.nome)}</div>
+              <div style="font-size: 11px; color: #ccfbf1; margin-top: 2px;">Período: ${escAbc(periodoRotulo)}</div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <button type="button" class="btn btn-primary btn-sm" id="btnImprimirModalProdutoAbc">🖨️ Imprimir</button>
+              <button type="button" class="modal-close" onclick="window.ERP.fecharModal()" style="color: #ffffff;">&times;</button>
+            </div>
+          </div>
+          <div class="modal-body" style="padding: 18px; overflow-y: auto;">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 16px;">
+              <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px;">
+                <div style="font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">Faturamento Total</div>
+                <div class="text-mono" style="font-size: 16px; font-weight: 800; color: #0f172a; margin-top: 3px;">${fmtMoeda(produtoObj.total)}</div>
+              </div>
+              <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px;">
+                <div style="font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">Qtd. de Peças</div>
+                <div class="text-mono" style="font-size: 16px; font-weight: 800; color: #0d9488; margin-top: 3px;">${produtoObj.qtdPecas} peças</div>
+              </div>
+              <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px;">
+                <div style="font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase;">% do Faturamento</div>
+                <div class="text-mono" style="font-size: 16px; font-weight: 800; color: #059669; margin-top: 3px;">${pctFat.toFixed(1)}%</div>
+              </div>
+            </div>
+
+            <div class="table-wrapper" style="margin: 0; overflow-x: auto;">
+              <table class="erp-table" style="width: 100% !important; min-width: 0 !important; max-width: 100% !important;">
+                <thead>
+                  <tr>
+                    <th>Cliente</th>
+                    <th>Pedidos (#)</th>
+                    <th style="width: 110px; text-align: right;">Qtd. de Peças</th>
+                    <th style="width: 120px; text-align: right;">Valor Total</th>
+                    <th style="width: 105px; text-align: right;">% no Produto</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${produtoObj.listaClientes.map(cl => `
+                    <tr>
+                      <td style="white-space: normal;"><strong>${escAbc(cl.cliente)}</strong></td>
+                      <td class="text-mono" style="white-space: normal;">${escAbc(cl.pedidosTexto)}</td>
+                      <td class="text-mono" style="text-align: right;">${cl.qtdPecas} pçs</td>
+                      <td class="text-mono" style="text-align: right; font-weight: 700;">${fmtMoeda(cl.valorTotal)}</td>
+                      <td class="text-mono" style="text-align: right; font-weight: 700; color: #0d9488;">${((cl.valorTotal / baseProd) * 100).toFixed(1)}%</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="window.ERP.fecharModal()">Fechar</button>
+          </div>
+        </div>
+      </div>
+    `);
+
+    modalEl.querySelector('#btnImprimirModalProdutoAbc')?.addEventListener('click', () => {
+      imprimirRelatorioProdutoAbc(db, produtoObj, faturamentoTotal, periodoRotulo);
+    });
+  }
+
+  function renderSubCurvaAbc(box, db) {
+    const intervalo = obterIntervaloAbc();
+    const pedidosFiltrados = (db.pedidos || []).filter(p => {
+      if (!p) return false;
+      if (p.status === 'Cancelado' || p.status === 'Cancelada') return false;
+      if (p.tipoRegistro === 'Orcamento' || p.status === 'Orcamento') return false;
+      if (intervalo.inicio || intervalo.fim) {
+        const dtIso = normalizarDataIsoAbc(p.dataCriacao || p.dataEntrada || p.dataPrevisaoEntrega);
+        if (!dtIso) return false;
+        if (intervalo.inicio && dtIso < intervalo.inicio) return false;
+        if (intervalo.fim && dtIso > intervalo.fim) return false;
+      }
+      return true;
+    });
+
+    const mapaClientes = {};
+    const mapaProdutos = {};
+    let faturamentoTotal = 0;
+
+    pedidosFiltrados.forEach(p => {
+      const valPedido = Number(p.valorTotalVenda ?? p.valorTotal ?? 0) || 0;
+      faturamentoTotal += valPedido;
+      const cli = String(p.clienteNome || 'Consumidor').trim() || 'Consumidor';
+      const qtdPedido = getQtdPecasPedido(p);
+      const dtBr = formatarDataBrAbc(p.dataCriacao || p.dataEntrada || p.dataPrevisaoEntrega);
+      const numPed = String(p.numero ?? p.id ?? 'S/N');
+
+      let resumoProdutos = p.produtoNome || '';
+      if (Array.isArray(p.itens) && p.itens.length > 0) {
+        const nomesItens = p.itens.map(it => it?.produtoNome).filter(Boolean);
+        if (nomesItens.length > 0) resumoProdutos = nomesItens.join(', ');
+      }
+      if (!resumoProdutos) resumoProdutos = 'Uniformes';
+
+      if (!mapaClientes[cli]) {
+        mapaClientes[cli] = { nome: cli, total: 0, qtdPedidos: 0, qtdPecas: 0, pedidos: [] };
+      }
+      mapaClientes[cli].total += valPedido;
+      mapaClientes[cli].qtdPedidos += 1;
+      mapaClientes[cli].qtdPecas += qtdPedido;
+      mapaClientes[cli].pedidos.push({
+        id: p.id,
+        numero: numPed,
+        dataIso: normalizarDataIsoAbc(p.dataCriacao || p.dataEntrada || p.dataPrevisaoEntrega),
+        dataBr: dtBr,
+        resumoProdutos,
+        qtdPecas: qtdPedido,
+        valor: valPedido,
+        status: p.status || 'Em Producao'
+      });
+
+      const itensValidos = (Array.isArray(p.itens) && p.itens.length > 0)
+        ? p.itens.map(it => {
+            const q = Number(it?.grade?.total ?? it?.quantidade ?? 0) || 0;
+            const vExpl = Number(it?.valorTotal ?? it?.precoTotal ?? it?.subtotal)
+              || (Number(it?.precoUnitario ?? it?.valorUnitario ?? 0) * (q || 1))
+              || 0;
+            return {
+              nome: String(it?.produtoNome || p.produtoNome || 'Uniformes').trim() || 'Uniformes',
+              qtd: q > 0 ? q : 1,
+              valBruto: vExpl
+            };
+          })
+        : [{
+            nome: String(p.produtoNome || 'Uniformes').trim() || 'Uniformes',
+            qtd: qtdPedido,
+            valBruto: valPedido
+          }];
+
+      const somaBrutaItens = itensValidos.reduce((s, it) => s + it.valBruto, 0);
+      const somaQtdItens = itensValidos.reduce((s, it) => s + it.qtd, 0) || 1;
+
+      itensValidos.forEach(it => {
+        const valItem = somaBrutaItens > 0
+          ? (it.valBruto / somaBrutaItens) * valPedido
+          : (it.qtd / somaQtdItens) * valPedido;
+
+        if (!mapaProdutos[it.nome]) {
+          mapaProdutos[it.nome] = { nome: it.nome, total: 0, qtdPecas: 0, clientesMap: {} };
+        }
+        const prodRef = mapaProdutos[it.nome];
+        prodRef.total += valItem;
+        prodRef.qtdPecas += it.qtd;
+
+        if (!prodRef.clientesMap[cli]) {
+          prodRef.clientesMap[cli] = { cliente: cli, pedidosNums: [], qtdPecas: 0, valorTotal: 0 };
+        }
+        const clRef = prodRef.clientesMap[cli];
+        const tagPed = `#${numPed}`;
+        if (!clRef.pedidosNums.includes(tagPed)) clRef.pedidosNums.push(tagPed);
+        clRef.qtdPecas += it.qtd;
+        clRef.valorTotal += valItem;
+      });
+    });
+
+    const rankingClientes = Object.values(mapaClientes).map(c => {
+      c.pedidos.sort((a, b) => (Number(b.numero) || 0) - (Number(a.numero) || 0));
+      return c;
+    }).sort((a, b) => b.total - a.total);
+
+    const rankingProdutos = Object.values(mapaProdutos).map(pr => {
+      const listaClientes = Object.values(pr.clientesMap)
+        .map(cl => ({
+          cliente: cl.cliente,
+          pedidosTexto: cl.pedidosNums.join(', '),
+          qtdPecas: cl.qtdPecas,
+          valorTotal: cl.valorTotal
+        }))
+        .sort((a, b) => b.valorTotal - a.valorTotal);
+      return {
+        nome: pr.nome,
+        total: pr.total,
+        qtdPecas: pr.qtdPecas,
+        listaClientes
+      };
+    }).sort((a, b) => b.total - a.total);
+
+    const topCli = rankingClientes.slice(0, 8);
+    const topProd = rankingProdutos.slice(0, 8);
+    const basePercentual = faturamentoTotal > 0 ? faturamentoTotal : 1;
+
+    const atalhosAbc = [
+      { id: 'mes_atual', label: 'Este Mês' },
+      { id: 'mes_anterior', label: 'Mês Anterior' },
+      { id: 'ultimos_30', label: 'Últimos 30 Dias' },
+      { id: 'ano_atual', label: 'Este Ano' },
+      { id: 'todos', label: 'Todo o Período' }
+    ];
+
+    box.innerHTML = `
+      <div class="card" style="margin-bottom: 14px; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+          <span style="font-size: 12px; font-weight: 800; color: #0f172a; margin-right: 4px;">📅 Período:</span>
+          ${atalhosAbc.map(at => `
+            <button type="button" class="btn btn-secondary btn-xs btn-filtro-abc-periodo" data-periodo="${at.id}" style="font-weight: 700; ${filtroPeriodoAbc === at.id ? 'background: #0284c7; color: #ffffff; border-color: #0284c7;' : ''}">
+              ${at.label}
+            </button>
+          `).join('')}
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+          <span style="font-size: 11px; color: #64748b; font-weight: 700;">De:</span>
+          <input type="date" id="inpAbcDataInicio" class="form-input" style="width: 132px; font-size: 11.5px; padding: 3px 6px; height: 30px;" value="${escAbc(intervalo.inicio || filtroDataInicioAbc)}">
+          <span style="font-size: 11px; color: #64748b; font-weight: 700;">Até:</span>
+          <input type="date" id="inpAbcDataFim" class="form-input" style="width: 132px; font-size: 11.5px; padding: 3px 6px; height: 30px;" value="${escAbc(intervalo.fim || filtroDataFimAbc)}">
+          <button type="button" class="btn btn-primary btn-xs" id="btnAbcFiltrar" style="height: 30px; padding: 3px 10px; font-weight: 700;">🔍 Filtrar</button>
+          <button type="button" class="btn btn-secondary btn-xs" id="btnAbcImprimirGeral" style="height: 30px; padding: 3px 12px; font-weight: 800; color: #0f172a; border-color: #94a3b8;">🖨️ Imprimir Relatório</button>
+        </div>
+      </div>
+
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 12px; color: #475569;">
+        <span>Período ativo: <strong style="color: #0f172a;">${escAbc(intervalo.rotulo)}</strong></span>
+        <span><strong>${pedidosFiltrados.length}</strong> pedido(s) • Faturamento total: <strong class="text-mono" style="color: #0f172a;">${fmtMoeda(faturamentoTotal)}</strong></span>
+      </div>
+
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px;">
+        <div class="card" style="padding: 16px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
+            <div>
+              <h3 style="margin:0;font-size:14px;font-weight:800;">🏆 Curva ABC — Top Clientes</h3>
+              <span style="font-size: 10.5px; color: #64748b;">Clique para ver pedidos</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-xs" id="btnAbcImprimirTodosClientes" style="font-size: 11px; font-weight: 700; padding: 4px 9px; white-space: nowrap;" title="Imprimir extrato A4 completo com todos os clientes e seus pedidos no período">
+              🖨️ Imprimir Todos (Detalhado)
+            </button>
+          </div>
+          ${topCli.map((c, i) => {
+            const pct = ((c.total / basePercentual) * 100).toFixed(1);
+            return `<div class="abc-item-cliente" data-cliente-idx="${i}" style="margin-bottom:8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; transition: background 0.15s;" onmouseover="this.style.background='#f8fafc';this.style.borderColor='#cbd5e1';" onmouseout="this.style.background='transparent';this.style.borderColor='transparent';">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;gap:8px;">
+                <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>${i + 1}. ${escAbc(c.nome)}</strong>
+                  <span style="font-size: 10px; font-weight: 700; color: #1d4ed8; background: #eff6ff; border: 1px solid #bfdbfe; padding: 1px 6px; border-radius: 999px;">Ver Pedidos</span>
+                </span>
+                <span class="text-mono" style="white-space:nowrap;"><strong>${fmtMoeda(c.total)}</strong> (${pct}%)</span>
+              </div>
+              <div style="height:7px;background:#e2e8f0;border-radius:99px;overflow:hidden;"><div style="width:${Math.min(100, Number(pct))}%;height:100%;background:#0f172a;"></div></div>
+            </div>`;
+          }).join('') || '<div style="color:#64748b;font-size:12px;">Sem dados de pedidos no período selecionado.</div>'}
+        </div>
+
+        <div class="card" style="padding: 16px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
+            <div>
+              <h3 style="margin:0;font-size:14px;font-weight:800;">👕 Curva ABC — Top Produtos</h3>
+              <span style="font-size: 10.5px; color: #64748b;">Clique para ver clientes</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-xs" id="btnAbcImprimirTodosProdutos" style="font-size: 11px; font-weight: 700; padding: 4px 9px; white-space: nowrap;" title="Imprimir extrato A4 completo com todos os produtos e clientes compradores no período">
+              🖨️ Imprimir Todos (Detalhado)
+            </button>
+          </div>
+          ${topProd.map((pr, i) => {
+            const pct = ((pr.total / basePercentual) * 100).toFixed(1);
+            return `<div class="abc-item-produto" data-produto-idx="${i}" style="margin-bottom:8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; border: 1px solid transparent; transition: background 0.15s;" onmouseover="this.style.background='#f0fdfa';this.style.borderColor='#99f6e4';" onmouseout="this.style.background='transparent';this.style.borderColor='transparent';">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;gap:8px;">
+                <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>${i + 1}. ${escAbc(pr.nome)}</strong>
+                  <span style="font-size: 10px; font-weight: 700; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; padding: 1px 6px; border-radius: 999px;">Ver Clientes</span>
+                </span>
+                <span class="text-mono" style="white-space:nowrap;"><strong>${fmtMoeda(pr.total)}</strong> (${pct}%)</span>
+              </div>
+              <div style="height:7px;background:#e2e8f0;border-radius:99px;overflow:hidden;"><div style="width:${Math.min(100, Number(pct))}%;height:100%;background:#0d9488;"></div></div>
+            </div>`;
+          }).join('') || '<div style="color:#64748b;font-size:12px;">Sem dados de produtos no período selecionado.</div>'}
+        </div>
+      </div>
+    `;
+
+    box.querySelectorAll('.btn-filtro-abc-periodo').forEach(btn => {
+      btn.addEventListener('click', () => {
+        filtroPeriodoAbc = btn.getAttribute('data-periodo') || 'todos';
+        if (filtroPeriodoAbc !== 'custom') {
+          filtroDataInicioAbc = '';
+          filtroDataFimAbc = '';
+        }
+        renderSubCurvaAbc(box, db);
+      });
+    });
+
+    box.querySelector('#btnAbcFiltrar')?.addEventListener('click', () => {
+      filtroDataInicioAbc = box.querySelector('#inpAbcDataInicio')?.value || '';
+      filtroDataFimAbc = box.querySelector('#inpAbcDataFim')?.value || '';
+      filtroPeriodoAbc = (filtroDataInicioAbc || filtroDataFimAbc) ? 'custom' : 'todos';
+      renderSubCurvaAbc(box, db);
+    });
+
+    box.querySelector('#btnAbcImprimirGeral')?.addEventListener('click', () => {
+      imprimirRelatorioAbcGeral(db, intervalo.rotulo, faturamentoTotal, pedidosFiltrados.length, rankingClientes, rankingProdutos);
+    });
+
+    box.querySelector('#btnAbcImprimirTodosClientes')?.addEventListener('click', () => {
+      imprimirRelatorioTodosClientesAbc(db, rankingClientes, faturamentoTotal, pedidosFiltrados.length, intervalo.rotulo);
+    });
+
+    box.querySelector('#btnAbcImprimirTodosProdutos')?.addEventListener('click', () => {
+      imprimirRelatorioTodosProdutosAbc(db, rankingProdutos, faturamentoTotal, pedidosFiltrados.length, intervalo.rotulo);
+    });
+
+    box.querySelectorAll('.abc-item-cliente').forEach(el => {
+      el.addEventListener('click', () => {
+        const idx = Number(el.getAttribute('data-cliente-idx'));
+        const cliObj = topCli[idx];
+        if (cliObj) abrirModalDetalheClienteAbc(db, cliObj, faturamentoTotal, intervalo.rotulo);
+      });
+    });
+
+    box.querySelectorAll('.abc-item-produto').forEach(el => {
+      el.addEventListener('click', () => {
+        const idx = Number(el.getAttribute('data-produto-idx'));
+        const prodObj = topProd[idx];
+        if (prodObj) abrirModalDetalheProdutoAbc(db, prodObj, faturamentoTotal, intervalo.rotulo);
+      });
+    });
   }
 
   function renderSubAuditoria(box, db) {

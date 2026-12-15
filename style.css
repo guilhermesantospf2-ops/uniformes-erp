@@ -518,19 +518,22 @@ body:has(.modal-overlay.active) {
 }
 
 #pedidosContainerVisualizacao .table-wrapper::-webkit-scrollbar,
-#osContainerVisualizacao .table-wrapper::-webkit-scrollbar {
+#osContainerVisualizacao .table-wrapper::-webkit-scrollbar,
+#estoqueContainerVisualizacao .table-wrapper::-webkit-scrollbar {
   height: 0;
   display: none;
 }
 
-#osContainerVisualizacao {
+#osContainerVisualizacao,
+#estoqueContainerVisualizacao {
   width: 100%;
   max-width: 100%;
   min-width: 0;
   overflow-x: hidden;
 }
 
-#osContainerVisualizacao .table-wrapper {
+#osContainerVisualizacao .table-wrapper,
+#estoqueContainerVisualizacao .table-wrapper {
   overflow-x: auto;
   overflow-y: visible;
   position: relative;
@@ -540,7 +543,8 @@ body:has(.modal-overlay.active) {
 }
 
 #erpBarraHorizontalFixaPedidos,
-#erpBarraHorizontalFixaOS {
+#erpBarraHorizontalFixaOS,
+#erpBarraHorizontalFixaEstoque {
   position: fixed;
   bottom: 0;
   z-index: 999;
@@ -555,24 +559,28 @@ body:has(.modal-overlay.active) {
 }
 
 #erpBarraHorizontalFixaPedidos::-webkit-scrollbar,
-#erpBarraHorizontalFixaOS::-webkit-scrollbar {
+#erpBarraHorizontalFixaOS::-webkit-scrollbar,
+#erpBarraHorizontalFixaEstoque::-webkit-scrollbar {
   height: 11px;
 }
 
 #erpBarraHorizontalFixaPedidos::-webkit-scrollbar-track,
-#erpBarraHorizontalFixaOS::-webkit-scrollbar-track {
+#erpBarraHorizontalFixaOS::-webkit-scrollbar-track,
+#erpBarraHorizontalFixaEstoque::-webkit-scrollbar-track {
   background: #e2e8f0;
 }
 
 #erpBarraHorizontalFixaPedidos::-webkit-scrollbar-thumb,
-#erpBarraHorizontalFixaOS::-webkit-scrollbar-thumb {
+#erpBarraHorizontalFixaOS::-webkit-scrollbar-thumb,
+#erpBarraHorizontalFixaEstoque::-webkit-scrollbar-thumb {
   background: #64748b;
   border-radius: 5px;
   border: 2px solid #e2e8f0;
 }
 
 #erpBarraHorizontalFixaPedidos::-webkit-scrollbar-thumb:hover,
-#erpBarraHorizontalFixaOS::-webkit-scrollbar-thumb:hover {
+#erpBarraHorizontalFixaOS::-webkit-scrollbar-thumb:hover,
+#erpBarraHorizontalFixaEstoque::-webkit-scrollbar-thumb:hover {
   background: #475569;
 }
 
@@ -3862,4 +3870,44 @@ input[type="number"] {
   100% {
     box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.6);
   }
+}
+
+/* Ajuste isolado do modal de Fechamento de Entrega (anula min-width: 1000px de .erp-table) */
+#modalFechamentoEntrega .modal-content {
+  width: 95vw !important;
+  max-width: 980px !important;
+  box-sizing: border-box !important;
+}
+
+#modalFechamentoEntrega .modal-body {
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+  padding: 12px 14px !important;
+}
+
+#modalFechamentoEntrega .fechamento-entrega-table-wrap {
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+  overflow-x: auto;
+}
+
+#modalFechamentoEntrega table,
+#modalFechamentoEntrega table.erp-table {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  table-layout: fixed !important;
+  box-sizing: border-box !important;
+}
+
+#modalFechamentoEntrega table th,
+#modalFechamentoEntrega table td {
+  box-sizing: border-box !important;
+}
+
+#modalFechamentoEntrega table th:last-child,
+#modalFechamentoEntrega table td:last-child {
+  padding-right: 12px !important;
 }

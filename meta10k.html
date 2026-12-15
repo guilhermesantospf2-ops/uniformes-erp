@@ -1342,6 +1342,9 @@
                     <input type="text" id="searchInput" placeholder="Buscar confecção ou telefone..." onkeyup="renderTable()">
                 </div>
                 <div style="font-size: 13px; color: var(--text-muted); display: flex; align-items: center; gap: 16px; flex-wrap: wrap;">
+                    <button class="btn btn-secondary" onclick="syncClientsWithSupabase()" title="Sincronizar uso real e vencimentos do Supabase" style="padding: 6px 12px; font-size: 12px;">
+                        <i class="fa-solid fa-arrows-rotate"></i> Sincronizar Nuvem
+                    </button>
                     <div>Total na lista: <strong id="totalRowCount" style="color: var(--text-main);">6</strong></div>
                     <div style="background: rgba(16, 185, 129, 0.15); border: 1.5px solid rgba(16, 185, 129, 0.4); padding: 5px 14px; border-radius: 99px; display: inline-flex; align-items: center; gap: 8px;">
                         <span style="font-size: 12px; color: #cbd5e1; text-transform: uppercase; font-weight: 800;">Soma dos Valores:</span>
@@ -1359,7 +1362,8 @@
                         <th>Plano</th>
                         <th>Valor</th>
                         <th>Status</th>
-                        <th>Data Início</th>
+                        <th>Vencimento</th>
+                        <th>Uso Real</th>
                         <th>Ações</th>
                     </tr>
                 </thead>
@@ -1375,11 +1379,44 @@
                         <td style="font-family: 'JetBrains Mono', monospace; font-size: 16px; font-weight: 900; color: #34d399; padding: 14px 18px;" id="footTableTotalValue">
                             R$ 895,00
                         </td>
-                        <td colspan="3" style="color: var(--text-muted); font-size: 12px; padding: 14px 18px;" id="footTableTotalSummary">
+                        <td colspan="4" style="color: var(--text-muted); font-size: 12px; padding: 14px 18px;" id="footTableTotalSummary">
                             6 clientes listados
                         </td>
                     </tr>
                 </tfoot>
+            </table>
+        </div>
+
+        <!-- Monitoramento Real da Nuvem (Supabase: Uso Real, Vencimentos e Controle Direto) -->
+        <div class="table-container" id="cloudTenantsContainer" style="margin-top: 20px;">
+            <div class="table-toolbar" style="justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                <div>
+                    <div style="font-size: 15px; font-weight: 800; color: #ffffff; display: flex; align-items: center; gap: 8px;">
+                        <i class="fa-solid fa-cloud" style="color: #38bdf8;"></i> Monitoramento Real da Nuvem (Supabase)
+                    </div>
+                    <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
+                        Todas as contas do banco: quem realmente usa, vencimentos, carência e liberação rápida.
+                    </div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <input type="text" id="cloudSearchInput" placeholder="Filtrar conta na nuvem..." onkeyup="renderCloudTenantsTable()" style="background: #0f172a; border: 1px solid var(--border-light); color: #e2e8f0; padding: 6px 12px; border-radius: 8px; font-size: 12px;">
+                    <span id="cloudTenantsSummary" style="font-size: 12px; color: #94a3b8;">Aguardando sincronização...</span>
+                </div>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Empresa / E-mail</th>
+                        <th>Plano</th>
+                        <th>Status / Vencimento</th>
+                        <th>Uso Real (Sistema)</th>
+                        <th>Última Atividade</th>
+                        <th>Ações Rápidas</th>
+                    </tr>
+                </thead>
+                <tbody id="cloudTenantsBody">
+                    <tr><td colspan="6" style="text-align:center; color: var(--text-muted); padding: 20px;">Clique em <strong>Sincronizar Nuvem</strong> para carregar os dados em tempo real.</td></tr>
+                </tbody>
             </table>
         </div>
 
@@ -2441,11 +2478,13 @@
 
             const cleanPhone = (c.phone || '').replace(/\D/g, '');
             const waLink = cleanPhone ? `https://wa.me/${cleanPhone}` : '#';
+            const vencInfo = formatCloudVencimento(c.dataVencimento, c.accessStatus === 'travado' || c.status === 'Bloqueado');
+            const usoInfo = formatCloudUso(c.uso, c.cloudUpdatedAt);
 
             tr.innerHTML = `
                 <td>
                     <div style="font-weight: 700; color: var(--text-main);">${escapeHtml(c.name)}</div>
-                    <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(c.obs || '')}</div>
+                    <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(c.email || c.obs || '')}</div>
                 </td>
                 <td>
                     <a href="${waLink}" target="_blank" style="color: #34d399; text-decoration: none; font-family: 'JetBrains Mono', monospace; font-size: 12px; display: inline-flex; align-items: center; gap: 4px;">
@@ -2458,11 +2497,13 @@
                     R$ ${(parseFloat(c.price) || 0).toLocaleString('pt-BR', {minimumFractionDigits: 2})}
                 </td>
                 <td><span class="badge-status ${statusClass}">${escapeHtml(c.status || 'Ativo')}</span></td>
-                <td style="color: var(--text-muted); font-size: 12px;">${c.date ? c.date.split('-').reverse().join('/') : '—'}</td>
+                <td style="font-size: 12px;">${vencInfo}</td>
+                <td style="font-size: 11.5px;">${usoInfo}</td>
                 <td>
                     <div class="actions-cell">
                         <button class="btn-icon" title="Editar" onclick="openModal(${index})"><i class="fa-solid fa-pen-to-square"></i></button>
                         <button class="btn-icon" title="Atender no Zap / Mandar Mensagem" onclick="openCrmChatModal(${index})"><i class="fa-brands fa-whatsapp" style="color: #10b981;"></i></button>
+                        ${c.email ? `<button class="btn-icon" title="Renovar +30 dias no Supabase" onclick="cloudAdminAction('${escapeHtml(c.tenantId || '')}', '${escapeHtml(c.email)}', '${escapeHtml(c.name)}', 'unlock', 30)" style="color: #38bdf8;"><i class="fa-solid fa-calendar-plus"></i></button>` : ''}
                         <button class="btn-icon delete" title="Excluir" onclick="deleteClient(${index})"><i class="fa-solid fa-trash"></i></button>
                     </div>
                 </td>
@@ -3041,6 +3082,121 @@
         });
     }
 
+    window.__cloudTenants = [];
+
+    function formatCloudVencimento(vencStr, isBlocked) {
+        if (isBlocked) {
+            return `<span style="color:#f87171; font-weight:800;">🔒 Bloqueado</span>`;
+        }
+        if (!vencStr) return `<span style="color:#64748b;">Sem vencimento</span>`;
+        const d = new Date(vencStr);
+        if (isNaN(d.getTime())) return `<span style="color:#64748b;">—</span>`;
+        const dataFmt = d.toLocaleDateString('pt-BR');
+        const diffDias = Math.floor((Date.now() - d.getTime()) / (1000 * 60 * 60 * 24));
+        if (diffDias < 0) {
+            const faltam = Math.abs(diffDias);
+            const cor = faltam <= 3 ? '#fbbf24' : '#34d399';
+            return `<span style="color:${cor}; font-weight:700;">${dataFmt}</span><br><span style="font-size:10px; color:#94a3b8;">Faltam ${faltam}d</span>`;
+        }
+        if (diffDias <= 3) {
+            return `<span style="color:#fbbf24; font-weight:800;">⚠️ ${dataFmt}</span><br><span style="font-size:10px; color:#fbbf24;">Carência (${3 - diffDias}d rest.)</span>`;
+        }
+        return `<span style="color:#f87171; font-weight:800;">⛔ ${dataFmt}</span><br><span style="font-size:10px; color:#f87171;">Vencido há ${diffDias}d</span>`;
+    }
+
+    function formatCloudUso(uso, updatedAt) {
+        if (!uso) return `<span style="color:#64748b;">Sincronize</span>`;
+        const total = (uso.pedidos || 0) + (uso.clientes || 0) + (uso.os || 0) + (uso.financeiro || 0);
+        const cor = total >= 15 ? '#34d399' : (total > 0 ? '#fbbf24' : '#94a3b8');
+        const label = total >= 15 ? 'Usando ativo' : (total > 0 ? 'Pouco uso' : 'Sem uso');
+        const upd = updatedAt ? new Date(updatedAt).toLocaleDateString('pt-BR') : '—';
+        return `<span style="color:${cor}; font-weight:800;">${label}</span><br><span style="font-size:10.5px; color:#cbd5e1;">${uso.pedidos||0} ped • ${uso.clientes||0} cli • ${uso.nfe||0} NF</span><br><span style="font-size:10px; color:#64748b;">Atualiz.: ${upd}</span>`;
+    }
+
+    function renderCloudTenantsTable() {
+        const tbody = document.getElementById('cloudTenantsBody');
+        const summary = document.getElementById('cloudTenantsSummary');
+        if (!tbody) return;
+
+        const q = (document.getElementById('cloudSearchInput')?.value || '').toLowerCase().trim();
+        const lista = (window.__cloudTenants || []).filter(t => {
+            if (!q) return true;
+            return (t.nome || '').toLowerCase().includes(q) || (t.email || '').toLowerCase().includes(q);
+        });
+
+        if (summary) summary.innerText = `${lista.length} conta(s) na nuvem`;
+        if (lista.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color: var(--text-muted); padding: 18px;">Nenhuma conta encontrada.</td></tr>`;
+            return;
+        }
+
+        tbody.innerHTML = lista.map(t => {
+            const uso = t.uso || {};
+            const upd = t.updated_at ? new Date(t.updated_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—';
+            const totalUso = (uso.pedidos || 0) + (uso.clientes || 0) + (uso.os || 0) + (uso.financeiro || 0);
+            const usoBadge = totalUso >= 15 ? '<span style="color:#34d399; font-weight:800;">🔥 Ativo</span>' : (totalUso > 0 ? '<span style="color:#fbbf24; font-weight:700;">🟡 Baixo</span>' : '<span style="color:#94a3b8;">⚪ Zerado</span>');
+            const isBloq = t.bloqueadoManual || t.statusAssinatura === 'bloqueada';
+
+            return `
+                <tr>
+                    <td>
+                        <div style="font-weight:700; color:#f8fafc;">${escapeHtml(t.nome || 'Sem Nome')}</div>
+                        <div style="font-size:11px; color:#94a3b8;">${escapeHtml(t.email || t.tenant_id)}</div>
+                    </td>
+                    <td><span class="plan-tag">${escapeHtml(t.plano || '—')}</span></td>
+                    <td style="font-size:12px;">${formatCloudVencimento(t.dataVencimento, isBloq)}</td>
+                    <td style="font-size:11.5px;">
+                        ${usoBadge} • <span style="color:#e2e8f0;">${uso.pedidos||0} ped / ${uso.clientes||0} cli / ${uso.os||0} OS / ${uso.nfe||0} NF</span>
+                    </td>
+                    <td style="font-size:11.5px; color:#94a3b8;">${upd}</td>
+                    <td>
+                        <div class="actions-cell">
+                            <button class="btn-icon" title="Renovar +30 dias" onclick="cloudAdminAction('${escapeHtml(t.tenant_id)}', '${escapeHtml(t.email)}', '${escapeHtml(t.nome)}', 'unlock', 30)" style="color:#38bdf8;"><i class="fa-solid fa-calendar-plus"></i></button>
+                            ${isBloq
+                                ? `<button class="btn-icon" title="Desbloquear acesso" onclick="cloudAdminAction('${escapeHtml(t.tenant_id)}', '${escapeHtml(t.email)}', '${escapeHtml(t.nome)}', 'unlock', 0)" style="color:#34d399;"><i class="fa-solid fa-lock-open"></i></button>`
+                                : `<button class="btn-icon delete" title="Bloquear acesso" onclick="cloudAdminAction('${escapeHtml(t.tenant_id)}', '${escapeHtml(t.email)}', '${escapeHtml(t.nome)}', 'lock', 0)"><i class="fa-solid fa-lock"></i></button>`
+                            }
+                            <button class="btn-icon" title="Gerar senha provisória" onclick="cloudAdminAction('${escapeHtml(t.tenant_id)}', '${escapeHtml(t.email)}', '${escapeHtml(t.nome)}', 'reset_password', 0)" style="color:#fbbf24;"><i class="fa-solid fa-key"></i></button>
+                        </div>
+                    </td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    async function cloudAdminAction(tenantId, email, nome, subAction, dias) {
+        if (subAction === 'lock' && !confirm(`Bloquear o acesso de ${nome}?`)) return;
+        if (subAction === 'reset_password' && !confirm(`Gerar nova senha provisória para ${nome} (${email})?`)) return;
+
+        try {
+            const resp = await fetch('/api/erp-security', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    action: 'admin_manage_access',
+                    masterPassword: MASTER_HASH,
+                    subAction,
+                    tenantId,
+                    email,
+                    dias: dias || undefined
+                })
+            });
+            const data = await resp.json();
+            if (!data.sucesso) {
+                alert('❌ Erro: ' + (data.erro || 'Falha na operação.'));
+                return;
+            }
+            if (subAction === 'reset_password' && data.senhaTemporaria) {
+                prompt(`🔑 Nova senha provisória para ${nome} (${email}):`, data.senhaTemporaria);
+            } else {
+                alert(`✓ ${data.mensagem || 'Operação concluída!'}`);
+            }
+            syncClientsWithSupabase(true);
+        } catch (err) {
+            alert('❌ Erro de comunicação com /api/erp-security.');
+        }
+    }
+
     // Sincronização em segundo plano com o Supabase
     async function syncClientsWithSupabase(silent = false) {
         try {
@@ -3056,24 +3212,44 @@
             const data = await resp.json();
 
             if (data.sucesso && Array.isArray(data.clientes)) {
+                window.__cloudTenants = data.clientes.sort((a, b) => new Date(b.updated_at || 0) - new Date(a.updated_at || 0));
+                renderCloudTenantsTable();
+
                 const clients = loadClients();
 
                 data.clientes.forEach(cloudClient => {
                     const cleanCloudEmail = (cloudClient.email || '').toLowerCase().trim();
-                    if (!cleanCloudEmail) return;
+                    const cleanCloudName = (cloudClient.nome || '').toLowerCase().trim();
+                    const cleanCloudPhone = (cloudClient.telefone || '').replace(/\D/g, '');
 
-                    const existing = clients.find(c => (c.email || '').toLowerCase().trim() === cleanCloudEmail);
+                    const existing = clients.find(c => {
+                        const cEmail = (c.email || '').toLowerCase().trim();
+                        const cName = (c.name || '').toLowerCase().trim();
+                        const cPhone = (c.phone || '').replace(/\D/g, '');
+                        return (cleanCloudEmail && cEmail === cleanCloudEmail) ||
+                               (cleanCloudPhone && cPhone && (cPhone.endsWith(cleanCloudPhone.slice(-8)) || cleanCloudPhone.endsWith(cPhone.slice(-8)))) ||
+                               (cleanCloudName && cName && (cName.includes(cleanCloudName) || cleanCloudName.includes(cName)));
+                    });
+
                     if (existing) {
                         existing.tenantId = cloudClient.tenant_id;
+                        if (cleanCloudEmail && !existing.email) existing.email = cleanCloudEmail;
+                        existing.dataVencimento = cloudClient.dataVencimento || '';
+                        existing.uso = cloudClient.uso || null;
+                        existing.cloudUpdatedAt = cloudClient.updated_at || '';
                         existing.accessStatus = cloudClient.bloqueadoManual ? 'travado' : (cloudClient.statusAssinatura === 'ativa' ? 'liberado' : 'travado');
                         if (cloudClient.bloqueadoManual) existing.status = 'Bloqueado';
                     }
                 });
 
                 saveClientsList(clients);
-                if (!silent) alert(`✓ Clientes sincronizados com a nuvem!`);
+                if (!silent) alert(`✓ ${data.clientes.length} conta(s) sincronizadas com a nuvem!`);
+            } else if (!silent) {
+                alert('❌ Falha ao sincronizar: ' + (data.erro || 'Verifique a senha master no servidor.'));
             }
-        } catch (e) {}
+        } catch (e) {
+            if (!silent) alert('❌ Erro de rede ao sincronizar com a nuvem.');
+        }
     }
 
     // =========================================================================

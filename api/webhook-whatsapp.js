@@ -40,7 +40,7 @@ O QUE O SISTEMA NÃO FAZ (JAMAIS PROMETA):
 PLANOS E VALORES OFICIAIS:
 - Plano Básico: R$ 107/mês (sem fidelidade, até 2 usuários, fichas A4, pedidos, estoque, financeiro).
 - Plano Pro Industrial: R$ 227/mês (usuários ilimitados, otimizador de DTF Nesting, Portal do Cliente, NF-e).
-- Plano Anual Pro: R$ 1.890/ano (12x no cartão, equivale a R$ 157/mês, 2 meses grátis).
+- Plano Anual Pro: R$ 2.224/ano (12x no cartão, equivale a R$ 185/mês, R$ 500 de desconto no ano).
 
 REGRA DE OURO CLOSER DIAMOND: QUEM PERGUNTA CONTROLA A CONVERSA.
 - Nunca mande textão de IA.
@@ -267,9 +267,9 @@ module.exports = async function handler(req, res) {
     }
     let body = req.body;
     if (typeof body === 'string') {
-      try { body = JSON.parse(body); } catch (e) {}
+      try { body = JSON.parse(body); } catch (e) { }
     } else if (Buffer.isBuffer(body)) {
-      try { body = JSON.parse(body.toString('utf8')); } catch (e) {}
+      try { body = JSON.parse(body.toString('utf8')); } catch (e) { }
     }
     body = body || {};
 
@@ -387,7 +387,7 @@ module.exports = async function handler(req, res) {
       // Carlos se apresenta da equipe do Guilherme e pergunta sobre o controle atual para liberar o teste
       if (stepAtual === 'inicio') {
         const saudacaoInicial = 'Fala! Tudo bem? Sou o Carlos, da equipe do Guilherme na Texfy ERP.\n\nPra eu já te liberar um acesso de teste do sistema com dados de fábrica, me conta: hoje você faz o controle de corte na planilha ou já usa algum sistema aí na confecção?';
-        
+
         await new Promise(r => setTimeout(r, 2000));
         await enviarMensagemWhatsApp(phoneId, from, saudacaoInicial);
 
@@ -409,7 +409,7 @@ module.exports = async function handler(req, res) {
       const querFecharOuChamar = /(quero fechar|vou fechar|quero comprar|vou comprar|quero assinar|vou assinar|como contratar|como faço pra contratar|como faco pra contratar|como faz pra contratar|passa o pix|manda o pix|chave pix|link de pagamento|link de pagar|chama o guilherme|falar com o guilherme|falar com humano|falar com atendente|passa pro guilherme|chamar o dono)/i.test(leadTexto);
       if (querFecharOuChamar) {
         const respostaHandoff = 'Fechado! Já passei pro Guilherme aqui no privado com urgência, ele já vai assumir a conversa com você agora para fechar.';
-        
+
         // Delay humano (2.5 segundos)
         await new Promise(r => setTimeout(r, 2500));
         await enviarMensagemWhatsApp(phoneId, from, respostaHandoff);
@@ -454,13 +454,13 @@ module.exports = async function handler(req, res) {
 
         await new Promise(r => setTimeout(r, 1000));
         await enviarMensagemWhatsApp(phoneId, from, `${textoTransicao}\n\nO próprio Guilherme gravou esses dois vídeos rápidos para te mostrar a visão de fábrica e as telas do sistema por dentro: 👇`);
-        
+
         await new Promise(r => setTimeout(r, 1200));
         await enviarVideoWhatsApp(phoneId, from, VIDEO_BOAS_VINDAS_URL, '🎬 Boas-vindas do Guilherme (Fundador da Texfy ERP)');
-        
+
         await new Promise(r => setTimeout(r, 2500));
         await enviarVideoWhatsApp(phoneId, from, VIDEO_DEMO_ERP_URL, '💻 Tour completo pelas telas do sistema (cálculo de tecido, OS e financeiro)');
-        
+
         await new Promise(r => setTimeout(r, 1800));
         const mensagemDemo = '🎮 Para testar na prática com dados reais de fábrica, acesse o Test Drive por aqui:\n👉 https://uniformes-erp.vercel.app/demo\n\n(Pode mexer à vontade em todas as telas!)';
         await enviarMensagemWhatsApp(phoneId, from, mensagemDemo);

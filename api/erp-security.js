@@ -1082,6 +1082,25 @@ module.exports = async function handler(req, res) {
         dbFinal.taxasPadraoPagamento = deepMergePreservandoNuvem(dbExistente.taxasPadraoPagamento, dbCliente.taxasPadraoPagamento);
       }
 
+      if (dbExistente.config || dbCliente.config || Array.isArray(dbFinal.pedidos)) {
+        dbFinal.config = deepMergePreservandoNuvem(dbExistente.config, dbCliente.config);
+        const maxPedNum = (dbFinal.pedidos || []).reduce((m, p) => Math.max(m, parseInt(p && p.numero, 10) || 0), 100);
+        const maxOsNum = (dbFinal.ordensServico || []).reduce((m, o) => Math.max(m, parseInt(o && (o.pedidoNumero || o.numeroPedido), 10) || 0), 100);
+        const maxNfeNum = (dbFinal.notasFiscais || []).reduce((m, nf) => Math.max(m, parseInt(nf && (nf.pedidoNumero || nf.numeroPedido), 10) || 0), 100);
+        const pisoContadores = Math.max(
+          100,
+          maxPedNum,
+          maxOsNum,
+          maxNfeNum,
+          parseInt(dbExistente.config?.ultimoNumeroPedido, 10) || 0,
+          parseInt(dbCliente.config?.ultimoNumeroPedido, 10) || 0,
+          parseInt(dbExistente.config?.ultimoNumeroOrcamento, 10) || 0,
+          parseInt(dbCliente.config?.ultimoNumeroOrcamento, 10) || 0
+        );
+        dbFinal.config.ultimoNumeroPedido = pisoContadores;
+        dbFinal.config.ultimoNumeroOrcamento = pisoContadores;
+      }
+
       // Mescla e preserva os hashes de senha de cada funcionário na equipe
       if (Array.isArray(dbExistente.equipe) || Array.isArray(dbCliente.equipe)) {
         const equipeAntiga = Array.isArray(dbExistente.equipe) ? dbExistente.equipe : [];
@@ -1313,26 +1332,39 @@ module.exports = async function handler(req, res) {
       }
 
       if (subAction === 'list') {
-        const { data: tenants } = await sbFetch('erp_tenants?select=tenant_id,empresa,updated_at,created_at&limit=150');
-        const { data: subs } = await sbFetch('erp_subscriptions?select=*&limit=150');
+        const { data: tenants } = await sbFetch('erp_tenants?tenant_id=not.like.sdr_lead_*&select=tenant_id,empresa,db,updated_at,created_at&limit=200');
+        const { data: subs } = await sbFetch('erp_subscriptions?select=*&limit=200');
 
         const tenantMap = new Map();
         if (Array.isArray(tenants)) {
           tenants.forEach(t => {
-            if (t.tenant_id && !t.tenant_id.startsWith('sdr_lead_test')) {
+            if (t.tenant_id && !t.tenant_id.startsWith('sdr_lead_')) {
               const emp = t.empresa || {};
+              const db = t.db || {};
               const email = (emp.email || (emp.auth && emp.auth.email) || '').toLowerCase();
+              const pedidos = Array.isArray(db.pedidos) ? db.pedidos.length : 0;
+              const clientes = Array.isArray(db.clientes) ? db.clientes.length : 0;
+              const os = Array.isArray(db.ordensServico) ? db.ordensServico.length : 0;
+              const financeiro = Array.isArray(db.lancamentosFinanceiros) ? db.lancamentosFinanceiros.length : 0;
+              const nfe = Array.isArray(db.notasFiscais) ? db.notasFiscais.length : 0;
+              const equipe = Array.isArray(db.equipe) ? db.equipe.length : 0;
               tenantMap.set(t.tenant_id, {
                 tenant_id: t.tenant_id,
                 email: email,
                 nome: emp.nomeFantasia || emp.razaoSocial || (emp.auth && emp.auth.nomeResponsavel) || 'Cliente ERP',
                 razaoSocial: emp.razaoSocial || emp.nomeFantasia || '',
                 cnpj: emp.cnpj || '',
+                cidade: emp.cidade || '',
+                uf: emp.uf || '',
                 telefone: emp.telefone || (emp.auth && emp.auth.whatsapp) || '',
                 plano: emp.plano || 'mensal',
+                gateway: emp.gateway || '',
                 statusAssinatura: emp.statusAssinatura || 'ativa',
                 bloqueadoManual: emp.bloqueadoManual === true || emp.statusAssinatura === 'bloqueada',
                 dataVencimento: emp.dataVencimento || '',
+                trocouSenha: Boolean(emp.auth && emp.auth.precisaTrocarSenha === false),
+                uso: { pedidos, clientes, os, financeiro, nfe, equipe },
+                created_at: t.created_at || '',
                 updated_at: t.updated_at || t.created_at
               });
             }

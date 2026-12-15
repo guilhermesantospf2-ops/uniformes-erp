@@ -23,7 +23,7 @@
   const LINK_CAKTO_ANUAL_1890 = 'https://pay.cakto.com.br/qczfq37';
   const LINK_WHATSAPP_BASICO = 'https://wa.me/554499856245?text=' + encodeURIComponent('Olá Guilherme! Quero assinar o Plano Básico do Texfy ERP Têxtil por R$ 107/mês com Implantação Grátis.');
   const LINK_WHATSAPP_MENSAL = 'https://wa.me/554499856245?text=' + encodeURIComponent('Olá Guilherme! Quero assinar o Plano Pro Industrial do Texfy ERP Têxtil por R$ 227/mês com Implantação Grátis.');
-  const LINK_WHATSAPP_ANUAL = 'https://wa.me/554499856245?text=' + encodeURIComponent('Olá Guilherme! Quero contratar o Plano Anual Pro do Texfy ERP Têxtil (12x de R$ 189 ou R$ 1.890/ano à vista).');
+  const LINK_WHATSAPP_ANUAL = 'https://wa.me/554499856245?text=' + encodeURIComponent('Olá Guilherme! Quero contratar o Plano Anual Pro do Texfy ERP Têxtil (12x no cartão ou R$ 2.224/ano à vista).');
   const LINK_WHATSAPP_TREINAMENTO = 'https://wa.me/554499856245?text=' + encodeURIComponent('Olá Guilherme! Quero contratar o Treinamento Dedicado VIP da Equipe (R$ 297 taxa única).');
 
   // Paraguai 🇵🇾 ($29 / $49 USD - Stripe Checkout Oficial)
@@ -117,17 +117,17 @@
     anual: {
       id: 'plano_anual_1890',
       nome: 'Plano Anual Pro Industrial',
-      valor: 1890.00,
-      valorFormatado: 'R$ 1.890,00',
+      valor: 2224.00,
+      valorFormatado: 'R$ 2.224,00',
       periodo: '/ano à vista',
-      parcelamento: 'Ou 12x de R$ 189,00 no cartão de crédito',
+      parcelamento: 'Ou até 12x no cartão de crédito',
       destaque: true,
-      badge: 'Mais Escolhido • Economize R$ 834 no ano',
-      descricao: 'O melhor custo-benefício para confecções com desconto anual garantido (menos de R$ 158/mês).',
+      badge: 'Mais Escolhido • Economize R$ 500 no ano',
+      descricao: 'O melhor custo-benefício para confecções com R$ 500,00 de desconto anual garantido (R$ 185/mês).',
       itens: [
         'Tudo do Plano Mensal incluso',
         'Taxa de Implantação: R$ 0 (100% Gratuita)',
-        'Economia de R$ 834,00 no ano (paga 10 meses, usa 12 meses)',
+        'Economia de R$ 500,00 no ano (mais de 2 meses grátis)',
         'Parcelamento em até 12x no cartão de crédito ou Pix',
         'Otimizador de Bobina DTF Nesting Avançado',
         'Portal do Cliente ilimitado para equipes e facções',
@@ -322,7 +322,7 @@
           </div>
 
           <div style="margin-bottom: 12px;">
-            <label style="display: block; font-size: 11.5px; font-weight: 700; color: #1e293b; margin-bottom: 4px;">Link do Plano Anual (R$ 1.890,00 ou 12x de R$ 189):</label>
+            <label style="display: block; font-size: 11.5px; font-weight: 700; color: #1e293b; margin-bottom: 4px;">Link do Plano Anual (R$ 2.224,00 ou até 12x no cartão):</label>
             <input type="url" id="cfgIpLinkAnual" value="${config.linkAnual || ''}" placeholder="https://pay.infinitepay.io/..." style="width: 100%; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; font-size: 12px; box-sizing: border-box;">
           </div>
 

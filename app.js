@@ -382,7 +382,43 @@
       if (typeof db.configFiscal.cfopInterestadualPadrao === 'undefined') db.configFiscal.cfopInterestadualPadrao = '6101';
       if (typeof db.configFiscal.csosnPadrao === 'undefined') db.configFiscal.csosnPadrao = '102';
       if (typeof db.configFiscal.emailContador === 'undefined') db.configFiscal.emailContador = db.empresa?.email || '';
+      garantirContadoresMonotonicosDb(db);
     }
+  }
+
+  function calcularMaiorNumeroRegistroDb(targetDb) {
+    if (!targetDb || typeof targetDb !== 'object') return 100;
+    const maxPedidos = (targetDb.pedidos || []).reduce((max, p) => Math.max(max, parseInt(p && p.numero, 10) || 0), 100);
+    const maxOs = (targetDb.ordensServico || []).reduce((max, o) => Math.max(max, parseInt(o && (o.pedidoNumero || o.numeroPedido), 10) || 0), 100);
+    const maxNfe = (targetDb.notasFiscais || []).reduce((max, nf) => Math.max(max, parseInt(nf && (nf.pedidoNumero || nf.numeroPedido), 10) || 0), 100);
+    return Math.max(100, maxPedidos, maxOs, maxNfe);
+  }
+
+  function garantirContadoresMonotonicosDb(targetDb, numeroMinimo = 0) {
+    if (!targetDb || typeof targetDb !== 'object') return { ultimoNumeroPedido: 100, ultimoNumeroOrcamento: 100 };
+    if (!targetDb.config || typeof targetDb.config !== 'object') targetDb.config = {};
+    const pisoHistorico = calcularMaiorNumeroRegistroDb(targetDb);
+    const atualPed = parseInt(targetDb.config.ultimoNumeroPedido, 10) || 0;
+    const atualOrc = parseInt(targetDb.config.ultimoNumeroOrcamento, 10) || 0;
+    const pisoGlobal = Math.max(100, pisoHistorico, atualPed, atualOrc, parseInt(numeroMinimo, 10) || 0);
+    targetDb.config.ultimoNumeroPedido = pisoGlobal;
+    targetDb.config.ultimoNumeroOrcamento = pisoGlobal;
+    return targetDb.config;
+  }
+
+  function reservarProximoNumeroRegistro(tipoRegistro = 'Pedido') {
+    const cfg = garantirContadoresMonotonicosDb(db);
+    let candidato = Math.max(100, parseInt(cfg.ultimoNumeroPedido, 10) || 100, parseInt(cfg.ultimoNumeroOrcamento, 10) || 100) + 1;
+    const idsExistentes = new Set((db.pedidos || []).map(p => String(p && p.id || '')));
+    const numsExistentes = new Set((db.pedidos || []).map(p => parseInt(p && p.numero, 10) || 0));
+    while (numsExistentes.has(candidato) || idsExistentes.has(`PED-${candidato}`) || idsExistentes.has(`ORC-${candidato}`)) {
+      candidato += 1;
+    }
+    // Mantém ambos os contadores sincronizados e estritamente crescentes para evitar colisão entre ORC e PED
+    cfg.ultimoNumeroPedido = Math.max(parseInt(cfg.ultimoNumeroPedido, 10) || 0, candidato);
+    cfg.ultimoNumeroOrcamento = Math.max(parseInt(cfg.ultimoNumeroOrcamento, 10) || 0, candidato);
+    cfg.ultimaAtualizacaoContadoresMs = Date.now();
+    return candidato;
   }
 
   /**
@@ -1318,6 +1354,8 @@
             busca: String(parsed.busca || ''),
             status: String(parsed.status || 'ATIVOS'),
             ordem: parsed.ordem === 'asc' ? 'asc' : 'desc',
+            dataInicio: String(parsed.dataInicio || ''),
+            dataFim: String(parsed.dataFim || ''),
             visualizacao: parsed.visualizacao === 'kanban' ? 'kanban' : 'tabela',
             scrollWindowY: Number(parsed.scrollWindowY) || 0,
             scrollTabelaX: Number(parsed.scrollTabelaX) || 0,
@@ -1332,6 +1370,8 @@
       busca: '',
       status: 'ATIVOS',
       ordem: 'desc',
+      dataInicio: '',
+      dataFim: '',
       visualizacao: 'tabela',
       scrollWindowY: 0,
       scrollTabelaX: 0,
@@ -1351,9 +1391,13 @@
     const buscaEl = document.getElementById('filtroPedidoBusca');
     const statusEl = document.getElementById('filtroPedidoStatus');
     const ordemEl = document.getElementById('filtroPedidoOrdem');
+    const dataIniEl = document.getElementById('filtroPedidoDataInicio');
+    const dataFimEl = document.getElementById('filtroPedidoDataFim');
     if (buscaEl) estadoFiltrosPedidos.busca = buscaEl.value || '';
     if (statusEl) estadoFiltrosPedidos.status = statusEl.value || 'ATIVOS';
     if (ordemEl) estadoFiltrosPedidos.ordem = ordemEl.value === 'asc' ? 'asc' : 'desc';
+    if (dataIniEl) estadoFiltrosPedidos.dataInicio = dataIniEl.value || '';
+    if (dataFimEl) estadoFiltrosPedidos.dataFim = dataFimEl.value || '';
     estadoFiltrosPedidos.visualizacao = visualizacaoPedidos;
     estadoFiltrosPedidos.ordem = ordenacaoPedidos;
     estadoFiltrosPedidos.scrollWindowY = window.scrollY || window.pageYOffset || 0;
@@ -1408,6 +1452,7 @@
   let visualizacaoEstoque = 'saldos'; // 'saldos' ou 'historico'
   let filtroBuscaEstoque = '';
   let filtroCategoriaEstoque = 'todos';
+  let filtroStatusCompras = 'todos'; // 'todos' | 'pendente' | 'parcial' | 'entregue'
 
   // Elementos Centrais
   const contentArea = document.getElementById('contentArea');
@@ -3427,6 +3472,8 @@
   let filtroReceber = 'aberto';
   let subAbaFinanceiro = 'visao_geral'; // 'visao_geral' | 'previsto_realizado' | 'centros_custo' | 'comissoes' | 'depreciacao'
   let mesFiltroPrevistoRealizado = new Date().toISOString().substring(0, 7); // 'YYYY-MM'
+  let pedidoFiltroPrevistoRealizado = 'geral'; // 'geral' ou String(p.id)
+  let buscaPedidoPrevistoRealizado = '';
   let vendedorFiltroComissao = 'todos';
   let centroCustoFiltro = 'todos';
   let filtroDataFinanceiroPeriodo = 'todos'; // 'todos' | 'mes_atual' | 'mes_anterior' | 'ultimos_30' | 'ultimos_90' | 'ano_atual' | 'custom'
@@ -3722,6 +3769,9 @@
     }
     if (aba !== 'os') {
       removerBarraHorizontalFixaOS();
+    }
+    if (aba !== 'estoque') {
+      removerBarraHorizontalFixaEstoque();
     }
 
     document.querySelectorAll('.menu-item[data-aba]').forEach(item => {
@@ -5281,9 +5331,21 @@
     pageTitleElem.textContent = 'Gestão Comercial, Orçamentos & Pedidos';
     pageBreadcrumbElem.textContent = 'SISTEMA > PEDIDOS & ORÇAMENTOS';
 
-    function obterPedidosFiltradosOrdenados(termoStr, statusStr) {
+    function normalizarDataIsoPedido(dataStr) {
+      if (!dataStr) return '';
+      const s = String(dataStr).trim();
+      if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.substring(0, 10);
+      if (/^\d{2}\/\d{2}\/\d{4}/.test(s)) {
+        return `${s.substring(6, 10)}-${s.substring(3, 5)}-${s.substring(0, 2)}`;
+      }
+      return '';
+    }
+
+    function obterPedidosFiltradosOrdenados(termoStr, statusStr, dataInicioStr, dataFimStr) {
       const termo = String(termoStr || '').toLowerCase();
       const st = String(statusStr || 'ATIVOS');
+      const dtIni = String(dataInicioStr || '').trim();
+      const dtFim = String(dataFimStr || '').trim();
       const filtrados = (db.pedidos || []).filter(p => {
         const matchesTermo = (p.clienteNome || '').toLowerCase().includes(termo) ||
           (p.produtoNome || '').toLowerCase().includes(termo) ||
@@ -5297,18 +5359,34 @@
         } else {
           matchesStatus = (p.status === st);
         }
-        return matchesTermo && matchesStatus;
+        let matchesData = true;
+        if (dtIni || dtFim) {
+          const dataCriacaoIso = normalizarDataIsoPedido(p.dataCriacao || p.dataEntrada || '');
+          if (!dataCriacaoIso) {
+            matchesData = false;
+          } else {
+            if (dtIni && dataCriacaoIso < dtIni) matchesData = false;
+            if (dtFim && dataCriacaoIso > dtFim) matchesData = false;
+          }
+        }
+        return matchesTermo && matchesStatus && matchesData;
       });
       return ordenarListaPedidos(filtrados);
     }
 
-    const listaInicial = obterPedidosFiltradosOrdenados(estadoFiltrosPedidos.busca, estadoFiltrosPedidos.status);
+    const listaInicial = obterPedidosFiltradosOrdenados(
+      estadoFiltrosPedidos.busca,
+      estadoFiltrosPedidos.status,
+      estadoFiltrosPedidos.dataInicio,
+      estadoFiltrosPedidos.dataFim
+    );
+    const temFiltroDataPedido = Boolean(estadoFiltrosPedidos.dataInicio || estadoFiltrosPedidos.dataFim);
 
     contentArea.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
-        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-          <input type="text" id="filtroPedidoBusca" class="form-input" style="width: 240px;" placeholder="Buscar cliente, número ou modelo...">
-          <select id="filtroPedidoStatus" class="form-select" style="width: 175px;">
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <input type="text" id="filtroPedidoBusca" class="form-input" style="width: 220px;" placeholder="Buscar cliente, número ou modelo...">
+          <select id="filtroPedidoStatus" class="form-select" style="width: 165px;">
             <option value="ATIVOS" ${estadoFiltrosPedidos.status === 'ATIVOS' ? 'selected' : ''}>Pedidos Ativos</option>
             <option value="TODOS" ${estadoFiltrosPedidos.status === 'TODOS' ? 'selected' : ''}>Todos os Status</option>
             <option value="Em Producao" ${estadoFiltrosPedidos.status === 'Em Producao' ? 'selected' : ''}>Em Produção</option>
@@ -5317,10 +5395,25 @@
             <option value="Finalizado" ${estadoFiltrosPedidos.status === 'Finalizado' ? 'selected' : ''}>Finalizados</option>
             <option value="Cancelado" ${estadoFiltrosPedidos.status === 'Cancelado' ? 'selected' : ''}>🚫 Apenas Cancelados</option>
           </select>
-          <select id="filtroPedidoOrdem" class="form-select" style="width: 205px;" title="Ordenar pedidos por número e data">
+          <select id="filtroPedidoOrdem" class="form-select" style="width: 190px;" title="Ordenar pedidos por número e data">
             <option value="desc" ${ordenacaoPedidos === 'desc' ? 'selected' : ''}>🔽 Mais recentes primeiro</option>
             <option value="asc" ${ordenacaoPedidos === 'asc' ? 'selected' : ''}>🔼 Mais antigos primeiro</option>
           </select>
+          <div style="display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 8px;">
+            <span style="font-size: 11px; font-weight: 700; color: #475569;">📅 De:</span>
+            <input type="date" id="filtroPedidoDataInicio" class="form-input" style="width: 128px; height: 28px; font-size: 11.5px; padding: 2px 6px;" value="${estadoFiltrosPedidos.dataInicio || ''}" title="Filtrar pedidos criados a partir desta data">
+            <span style="font-size: 11px; font-weight: 700; color: #475569;">Até:</span>
+            <input type="date" id="filtroPedidoDataFim" class="form-input" style="width: 128px; height: 28px; font-size: 11.5px; padding: 2px 6px;" value="${estadoFiltrosPedidos.dataFim || ''}" title="Filtrar pedidos criados até esta data">
+            <select id="filtroPedidoDataAtalho" class="form-select" style="width: 125px; height: 28px; font-size: 11.5px; padding: 2px 6px;" title="Atalho rápido de período">
+              <option value="">Período...</option>
+              <option value="hoje">Hoje</option>
+              <option value="ultimos_7">Últimos 7 dias</option>
+              <option value="ultimos_30">Últimos 30 dias</option>
+              <option value="mes_atual">Este Mês</option>
+              <option value="mes_anterior">Mês Anterior</option>
+            </select>
+            <button type="button" id="btnLimparFiltroDataPedido" class="btn btn-secondary btn-xs" style="height: 28px; padding: 2px 8px; font-size: 11px; font-weight: 700; display: ${temFiltroDataPedido ? 'inline-flex' : 'none'}; align-items: center;" title="Limpar filtro de data">✕ Limpar</button>
+          </div>
         </div>
 
         <div style="display: flex; gap: 10px; align-items: center;">
@@ -5373,24 +5466,38 @@
     const buscaInput = document.getElementById('filtroPedidoBusca');
     const statusSelect = document.getElementById('filtroPedidoStatus');
     const ordemSelect = document.getElementById('filtroPedidoOrdem');
+    const dataIniInput = document.getElementById('filtroPedidoDataInicio');
+    const dataFimInput = document.getElementById('filtroPedidoDataFim');
+    const dataAtalhoSelect = document.getElementById('filtroPedidoDataAtalho');
+    const btnLimparData = document.getElementById('btnLimparFiltroDataPedido');
 
     if (buscaInput) buscaInput.value = estadoFiltrosPedidos.busca || '';
     if (statusSelect) statusSelect.value = estadoFiltrosPedidos.status || 'ATIVOS';
     if (ordemSelect) ordemSelect.value = estadoFiltrosPedidos.ordem || 'desc';
+    if (dataIniInput) dataIniInput.value = estadoFiltrosPedidos.dataInicio || '';
+    if (dataFimInput) dataFimInput.value = estadoFiltrosPedidos.dataFim || '';
 
     function aplicarFiltros() {
       const termo = (buscaInput?.value || '').toLowerCase();
       const st = statusSelect?.value || 'TODOS';
       const ord = ordemSelect?.value || ordenacaoPedidos || 'desc';
+      const dtIni = dataIniInput?.value || '';
+      const dtFim = dataFimInput?.value || '';
       ordenacaoPedidos = ord;
 
       estadoFiltrosPedidos.busca = buscaInput?.value || '';
       estadoFiltrosPedidos.status = st;
       estadoFiltrosPedidos.ordem = ord;
+      estadoFiltrosPedidos.dataInicio = dtIni;
+      estadoFiltrosPedidos.dataFim = dtFim;
       estadoFiltrosPedidos.visualizacao = visualizacaoPedidos;
       salvarEstadoFiltrosPedidos();
 
-      const ordenados = obterPedidosFiltradosOrdenados(termo, st);
+      if (btnLimparData) {
+        btnLimparData.style.display = (dtIni || dtFim) ? 'inline-flex' : 'none';
+      }
+
+      const ordenados = obterPedidosFiltradosOrdenados(termo, st, dtIni, dtFim);
 
       const container = document.getElementById('pedidosContainerVisualizacao');
       if (container) {
@@ -5398,6 +5505,7 @@
           ? renderizarTabelaPedidosHtml(ordenados)
           : renderizarKanbanPedidosHtml(ordenados);
         configurarEventosPedidos();
+        requestAnimationFrame(() => inicializarBarraHorizontalFixaPedidos());
       }
     }
 
@@ -5414,6 +5522,49 @@
     buscaInput?.addEventListener('input', aplicarFiltros);
     statusSelect?.addEventListener('change', aplicarFiltros);
     ordemSelect?.addEventListener('change', aplicarFiltros);
+    dataIniInput?.addEventListener('change', () => {
+      if (dataAtalhoSelect) dataAtalhoSelect.value = '';
+      aplicarFiltros();
+    });
+    dataFimInput?.addEventListener('change', () => {
+      if (dataAtalhoSelect) dataAtalhoSelect.value = '';
+      aplicarFiltros();
+    });
+    dataAtalhoSelect?.addEventListener('change', (e) => {
+      const tipo = e.target.value;
+      if (!tipo) return;
+      const agora = new Date();
+      const fmtIsoLocal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const hojeStr = fmtIsoLocal(agora);
+      let ini = '';
+      let fim = hojeStr;
+      if (tipo === 'hoje') {
+        ini = hojeStr;
+      } else if (tipo === 'ultimos_7') {
+        const d = new Date(agora);
+        d.setDate(d.getDate() - 6);
+        ini = fmtIsoLocal(d);
+      } else if (tipo === 'ultimos_30') {
+        const d = new Date(agora);
+        d.setDate(d.getDate() - 29);
+        ini = fmtIsoLocal(d);
+      } else if (tipo === 'mes_atual') {
+        ini = `${agora.getFullYear()}-${String(agora.getMonth() + 1).padStart(2, '0')}-01`;
+        fim = fmtIsoLocal(new Date(agora.getFullYear(), agora.getMonth() + 1, 0));
+      } else if (tipo === 'mes_anterior') {
+        ini = fmtIsoLocal(new Date(agora.getFullYear(), agora.getMonth() - 1, 1));
+        fim = fmtIsoLocal(new Date(agora.getFullYear(), agora.getMonth(), 0));
+      }
+      if (dataIniInput) dataIniInput.value = ini;
+      if (dataFimInput) dataFimInput.value = fim;
+      aplicarFiltros();
+    });
+    btnLimparData?.addEventListener('click', () => {
+      if (dataIniInput) dataIniInput.value = '';
+      if (dataFimInput) dataFimInput.value = '';
+      if (dataAtalhoSelect) dataAtalhoSelect.value = '';
+      aplicarFiltros();
+    });
 
     configurarEventosPedidos();
     restaurarScrollPedidos();
@@ -6477,6 +6628,118 @@
     requestAnimationFrame(atualizarGeometriaBarraFixaOS);
   }
 
+  let limparBarraHorizontalFixaEstoque = null;
+
+  function removerBarraHorizontalFixaEstoque() {
+    if (typeof limparBarraHorizontalFixaEstoque === 'function') {
+      limparBarraHorizontalFixaEstoque();
+      limparBarraHorizontalFixaEstoque = null;
+    }
+    const existente = document.getElementById('erpBarraHorizontalFixaEstoque');
+    if (existente) {
+      existente.remove();
+    }
+  }
+
+  function inicializarBarraHorizontalFixaEstoque() {
+    removerBarraHorizontalFixaEstoque();
+
+    const tableWrapper = document.querySelector('#estoqueContainerVisualizacao .table-wrapper');
+    if (!tableWrapper || tableWrapper.offsetParent === null) {
+      return;
+    }
+    const tabela = tableWrapper.querySelector('.erp-table, table');
+
+    const barraFixa = document.createElement('div');
+    barraFixa.id = 'erpBarraHorizontalFixaEstoque';
+
+    const inner = document.createElement('div');
+    inner.id = 'erpBarraHorizontalFixaEstoqueInner';
+    inner.style.height = '1px';
+    barraFixa.appendChild(inner);
+    document.body.appendChild(barraFixa);
+
+    let bloqueioSyncOrigem = null;
+    let timerBloqueioId = 0;
+
+    function liberarBloqueioSync() {
+      if (timerBloqueioId) clearTimeout(timerBloqueioId);
+      timerBloqueioId = setTimeout(() => {
+        bloqueioSyncOrigem = null;
+        timerBloqueioId = 0;
+      }, 100);
+    }
+
+    function atualizarGeometriaBarraFixaEstoque() {
+      if (!document.body.contains(tableWrapper) || tableWrapper.offsetParent === null) {
+        removerBarraHorizontalFixaEstoque();
+        return;
+      }
+
+      const rect = tableWrapper.getBoundingClientRect();
+      const larguraTabela = Math.max(tableWrapper.scrollWidth, tabela ? tabela.scrollWidth : 0);
+      if (larguraTabela <= tableWrapper.clientWidth + 2) {
+        barraFixa.style.display = 'none';
+        return;
+      }
+
+      const zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+      barraFixa.style.display = 'block';
+      barraFixa.style.left = (rect.left / zoom) + 'px';
+      barraFixa.style.width = (rect.width / zoom) + 'px';
+      inner.style.width = larguraTabela + 'px';
+
+      if (!bloqueioSyncOrigem && Math.abs(barraFixa.scrollLeft - tableWrapper.scrollLeft) > 1) {
+        bloqueioSyncOrigem = 'wrapper';
+        barraFixa.scrollLeft = tableWrapper.scrollLeft;
+        liberarBloqueioSync();
+      }
+    }
+
+    const onBarraScroll = () => {
+      if (bloqueioSyncOrigem === 'wrapper') return;
+      bloqueioSyncOrigem = 'barra';
+      if (tableWrapper.scrollLeft !== barraFixa.scrollLeft) {
+        tableWrapper.scrollLeft = barraFixa.scrollLeft;
+      }
+      liberarBloqueioSync();
+    };
+
+    const onWrapperScroll = () => {
+      if (bloqueioSyncOrigem === 'barra') return;
+      bloqueioSyncOrigem = 'wrapper';
+      if (barraFixa.scrollLeft !== tableWrapper.scrollLeft) {
+        barraFixa.scrollLeft = tableWrapper.scrollLeft;
+      }
+      liberarBloqueioSync();
+    };
+
+    barraFixa.addEventListener('scroll', onBarraScroll, { passive: true });
+    tableWrapper.addEventListener('scroll', onWrapperScroll, { passive: true });
+    window.addEventListener('resize', atualizarGeometriaBarraFixaEstoque);
+
+    let resizeObserver = null;
+    if (typeof ResizeObserver === 'function') {
+      resizeObserver = new ResizeObserver(() => {
+        atualizarGeometriaBarraFixaEstoque();
+      });
+      resizeObserver.observe(tabela || tableWrapper);
+    }
+
+    limparBarraHorizontalFixaEstoque = () => {
+      if (timerBloqueioId) clearTimeout(timerBloqueioId);
+      barraFixa.removeEventListener('scroll', onBarraScroll);
+      tableWrapper.removeEventListener('scroll', onWrapperScroll);
+      window.removeEventListener('resize', atualizarGeometriaBarraFixaEstoque);
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
+    };
+
+    atualizarGeometriaBarraFixaEstoque();
+    requestAnimationFrame(atualizarGeometriaBarraFixaEstoque);
+  }
+
   /* ==========================================================================
      MODAL DE GESTÃO DE PAGAMENTOS, ENTRADAS & BAIXAS COM SALDO REMANESCENTE
      ========================================================================== */
@@ -6968,7 +7231,7 @@
       p.status = 'Quarentena';
       p.etapaProducao = 'Aguardando Aprovação Técnica';
       p.quarentenaAprovada = false;
-    } else if (novaEtapa === 'Entregue') {
+    } else if (['Entregue', 'Entregue ao Cliente', 'Finalizado', 'Concluído', 'Concluido'].includes(novaEtapa)) {
       // APURAÇÃO DE PREVISTO X REALIZADO: Obrigatória antes de concluir a entrega
       abrirModalFechamentoPrevistoRealizadoPedido(p);
       return;
@@ -7001,21 +7264,199 @@
   function obterCustosPrevistosPedido(p) {
     let custoCostura = 0;
     let custoTecido = 0;
+    let custoTecidoSobDemanda = 0;
+    let custoTecidoOrigemEstoque = 0;
     let custoAviamento = 0;
     let custoEstampa = 0;
 
+    let temOrigemEstoque = false;
+    let temSobDemanda = false;
+    let temVestuarioPronto = false;
+    let qtdPrevistaEstoque = 0;
+    let qtdPrevistaSobDemanda = 0;
+
     const totalGrade = (p.grade && p.grade.total) ? p.grade.total : ((p.itens || []).reduce((acc, it) => acc + (it.grade?.total || 0), 0) || 1);
+    const estoqueArr = Array.isArray(db?.estoque) ? db.estoque : [];
+    const historicoArr = Array.isArray(db?.historicoEstoque) ? db.historicoEstoque : [];
+    const comprasArr = Array.isArray(db?.compras) ? db.compras : [];
+
+    // Reúne entradas vinculadas ao pedido via Ordem de Compra (recebimentos Etapa 2) + fallback em historicoEstoque
+    const recebimentosDisponiveis = [];
+    const idsRecebimentosVistos = new Set();
+
+    comprasArr.forEach(c => {
+      if (!c) return;
+      const stLower = String(c.status || '').toLowerCase();
+      if (stLower === 'cancelado' || stLower === 'cancelada') return;
+      const pertenceAoPedido =
+        (c.pedidoId && p.id && c.pedidoId === p.id) ||
+        (c.pedidoNumero != null && p.numero != null && String(c.pedidoNumero) === String(p.numero)) ||
+        (p.mrpCompraGeradaId && c.id === p.mrpCompraGeradaId);
+      if (!pertenceAoPedido) return;
+
+      const ocCodigo = c.codigo || c.id;
+      if (Array.isArray(c.recebimentos) && c.recebimentos.length > 0) {
+        c.recebimentos.forEach(r => {
+          if (!r) return;
+          if (r.id) idsRecebimentosVistos.add(r.id);
+          recebimentosDisponiveis.push({
+            id: r.id || '',
+            ocCodigo,
+            estoqueItemId: r.estoqueItemId || '',
+            estoqueItemDesc: r.estoqueItemDesc || '',
+            unidade: r.unidade || '',
+            quantidadeDestinadaFaltaPedido: Number(r.quantidadeDestinadaFaltaPedido) || 0,
+            quantidadeSobraEstoque: Number(r.quantidadeSobraEstoque) || 0,
+            precoUnitarioPago: Number(r.precoUnitarioPago) || 0,
+            valorProporcionalFaltaPedido: Number(r.valorProporcionalFaltaPedido) || 0,
+            _usado: false
+          });
+        });
+      }
+    });
+
+    historicoArr.forEach(h => {
+      if (!h || String(h.tipo || '').toLowerCase() !== 'entrada' || h.origemAjusteFechamento === true) return;
+      if (h.id && idsRecebimentosVistos.has(h.id)) return;
+      const pertenceAoPedido =
+        (h.pedidoId && p.id && h.pedidoId === p.id) ||
+        (h.pedidoNumero != null && p.numero != null && String(h.pedidoNumero) === String(p.numero));
+      if (!pertenceAoPedido) return;
+      if (h.id) idsRecebimentosVistos.add(h.id);
+      recebimentosDisponiveis.push({
+        id: h.id || '',
+        ocCodigo: h.ordemCompraCodigo || h.ordemCompraId || 'OC',
+        estoqueItemId: h.itemId || '',
+        estoqueItemDesc: h.itemDescricao || '',
+        unidade: h.unidade || '',
+        quantidadeDestinadaFaltaPedido: Number(h.quantidadeDestinadaFaltaPedido) || 0,
+        quantidadeSobraEstoque: Number(h.quantidadeSobraEstoque) || 0,
+        precoUnitarioPago: Number(h.precoUnitarioPago ?? h.custoUnitario) || 0,
+        valorProporcionalFaltaPedido: Number(h.valorProporcionalFaltaPedido) || 0,
+        _usado: false
+      });
+    });
+
+    const detalhesMaterial = [];
 
     if (p.itens && Array.isArray(p.itens) && p.itens.length > 0) {
-      p.itens.forEach(it => {
+      p.itens.forEach((it, idx) => {
         const qtd = it.grade?.total || 0;
         const vCost = parseNumInput(it.custoCostura, 7.50);
         custoCostura += vCost * qtd;
 
-        const precoKg = parseNumInput(it.custoTecidoKg, 48.50);
-        const consumo = parseNumInput(it.consumoTecido, 0.28);
-        const margem = 1 + (parseNumInput(it.margemErroTecido, 8.0) / 100);
-        custoTecido += precoKg * consumo * margem * qtd;
+        const isVest = !!(it.isVestuarioPronto || it.modoOrigemMaterial === 'vestuario_pronto');
+        const isOrigemEstoque = isVest || !!(it.utilizarEstoque || it.modoOrigemMaterial === 'tecido_estoque');
+        if (isVest) temVestuarioPronto = true;
+
+        if (isOrigemEstoque) {
+          temOrigemEstoque = true;
+          const itemEst = it.estoqueItemId ? estoqueArr.find(e => e.id === it.estoqueItemId) : null;
+          const un = isVest ? 'un' : (itemEst?.unidade || it.unidadeTecido || 'kg');
+          const qtdNecessaria = isVest
+            ? qtd
+            : parseFloat((Number(it.consumoTotalTecido) > 0
+              ? Number(it.consumoTotalTecido)
+              : (parseNumInput(it.consumoTecido, 0.28) * (1 + (parseNumInput(it.margemErroTecido, 8.0) / 100)) * qtd)).toFixed(2));
+
+          // Custo médio do estoque no momento da baixa (com fallbacks seguros)
+          let custoMedioBaixa = Number(it.estoqueCustoMedioNaBaixa) || 0;
+          if (!(custoMedioBaixa > 0) && it.estoqueItemId) {
+            const movBaixa = historicoArr.find(h =>
+              h && h.tipo === 'Baixa' && h.itemId === it.estoqueItemId &&
+              p.numero != null && String(h.motivo || '').includes(`#${p.numero}`)
+            );
+            if (movBaixa && Number(movBaixa.custoUnitario) > 0) {
+              custoMedioBaixa = Number(movBaixa.custoUnitario);
+            }
+          }
+          if (!(custoMedioBaixa > 0)) {
+            custoMedioBaixa = isVest
+              ? (Number(it.custoUnitarioEstoque) || 0)
+              : (Number(it.custoTecidoKg) || 0);
+          }
+          if (!(custoMedioBaixa > 0) && itemEst) {
+            custoMedioBaixa = Number(itemEst.custoMedioUnitario) || 0;
+          }
+
+          const qtdConsumidaEstoque = (p.estoqueJaDeduzido && it.estoqueConsumidoNaBaixa != null)
+            ? parseFloat((Number(it.estoqueConsumidoNaBaixa) || 0).toFixed(2))
+            : parseFloat(Math.min(qtdNecessaria, Math.max(0, Number(itemEst?.saldoAtual || 0))).toFixed(2));
+          const custoParteEstoque = parseFloat((qtdConsumidaEstoque * custoMedioBaixa).toFixed(2));
+
+          // Seleciona recebimentos vinculados a este item (respeitando EXCLUSIVAMENTE quantidadeDestinadaFaltaPedido, sem excedente)
+          const recsItem = recebimentosDisponiveis.filter(r => {
+            if (r._usado) return false;
+            if (it.estoqueItemId && r.estoqueItemId) return r.estoqueItemId === it.estoqueItemId;
+            return p.itens.length === 1;
+          });
+
+          const partesCompra = [];
+          let somaQtdCompraFalta = 0;
+          let somaValorCompraFalta = 0;
+          let sobraIgnoradaTotal = 0;
+
+          recsItem.forEach(r => {
+            r._usado = true;
+            const qtdFaltaAtendida = parseFloat((Number(r.quantidadeDestinadaFaltaPedido) || 0).toFixed(2));
+            const precoPago = Number(r.precoUnitarioPago) || 0;
+            const valorFaltaAtendida = Number(r.valorProporcionalFaltaPedido) > 0
+              ? parseFloat(Number(r.valorProporcionalFaltaPedido).toFixed(2))
+              : parseFloat((qtdFaltaAtendida * precoPago).toFixed(2));
+            const sobraIgnorada = parseFloat((Number(r.quantidadeSobraEstoque) || 0).toFixed(2));
+            sobraIgnoradaTotal = parseFloat((sobraIgnoradaTotal + sobraIgnorada).toFixed(2));
+
+            if (qtdFaltaAtendida > 0 || valorFaltaAtendida > 0) {
+              somaQtdCompraFalta = parseFloat((somaQtdCompraFalta + qtdFaltaAtendida).toFixed(2));
+              somaValorCompraFalta = parseFloat((somaValorCompraFalta + valorFaltaAtendida).toFixed(2));
+              partesCompra.push({
+                ocCodigo: r.ocCodigo,
+                qtd: qtdFaltaAtendida,
+                un,
+                precoUnit: precoPago,
+                valor: valorFaltaAtendida,
+                sobraIgnorada
+              });
+            }
+          });
+
+          const faltaSemEntrada = Math.max(0, parseFloat((qtdNecessaria - qtdConsumidaEstoque - somaQtdCompraFalta).toFixed(2)));
+          const valorFaltaSemEntrada = faltaSemEntrada > 0.001
+            ? parseFloat((faltaSemEntrada * custoMedioBaixa).toFixed(2))
+            : 0;
+
+          const custoItemTotal = parseFloat((custoParteEstoque + somaValorCompraFalta + valorFaltaSemEntrada).toFixed(2));
+          custoTecido += custoItemTotal;
+          custoTecidoOrigemEstoque += custoItemTotal;
+          qtdPrevistaEstoque = parseFloat((qtdPrevistaEstoque + qtdNecessaria).toFixed(3));
+
+          detalhesMaterial.push({
+            nome: itemEst?.descricao || it.estoqueItemDesc || it.produtoNome || `Item #${idx + 1}`,
+            estoqueItemId: it.estoqueItemId || itemEst?.id || '',
+            isVest,
+            origem: isVest ? 'Peça Pronta do Estoque' : 'Tecido do Estoque',
+            un,
+            qtdNecessaria,
+            qtdConsumidaEstoque,
+            custoMedioBaixa,
+            custoParteEstoque,
+            partesCompra,
+            faltaSemEntrada,
+            valorFaltaSemEntrada,
+            sobraIgnoradaTotal,
+            custoItemTotal
+          });
+        } else {
+          temSobDemanda = true;
+          const precoKg = parseNumInput(it.custoTecidoKg, 48.50);
+          const consumoTotalItem = Number(it.consumoTotalTecido) > 0
+            ? Number(it.consumoTotalTecido)
+            : (parseNumInput(it.consumoTecido, 0.28) * (1 + (parseNumInput(it.margemErroTecido, 8.0) / 100)) * qtd);
+          const custoItemSob = parseFloat((precoKg * consumoTotalItem).toFixed(2));
+          custoTecido += custoItemSob;
+          custoTecidoSobDemanda += custoItemSob;
+          qtdPrevistaSobDemanda = parseFloat((qtdPrevistaSobDemanda + consumoTotalItem).toFixed(3));
+        }
 
         const vAv = parseNumInput(it.custoAviamento, 4.80);
         custoAviamento += vAv * qtd;
@@ -7032,15 +7473,58 @@
     } else {
       custoCostura = parseNumInput(p.custoCostura, 7.50) * totalGrade;
       custoTecido = parseNumInput(p.custoTecidoPorPeca, 14.67) * totalGrade;
+      const legadoEstoque = !!(p.utilizarEstoque || p.isVestuarioPronto || p.modoOrigemMaterial === 'tecido_estoque' || p.modoOrigemMaterial === 'vestuario_pronto');
+      if (legadoEstoque) {
+        temOrigemEstoque = true;
+        temVestuarioPronto = !!(p.isVestuarioPronto || p.modoOrigemMaterial === 'vestuario_pronto');
+        custoTecidoOrigemEstoque = custoTecido;
+      } else {
+        temSobDemanda = true;
+        custoTecidoSobDemanda = custoTecido;
+      }
       custoAviamento = parseNumInput(p.custoAviamento, 4.80) * totalGrade;
       custoEstampa = parseNumInput(p.custoEstampaTotal, 0);
     }
 
+    const resumoOrigemMaterialHtml = detalhesMaterial.map(d => {
+      const partesTxt = [];
+      if (d.qtdConsumidaEstoque > 0) {
+        partesTxt.push(`<strong>${d.qtdConsumidaEstoque} ${d.un}</strong> do estoque (${formatarMoeda(d.custoParteEstoque)})`);
+      }
+      d.partesCompra.forEach(pc => {
+        partesTxt.push(`<strong>${pc.qtd} ${pc.un}</strong> da compra vinculada <strong>#${escaparHtmlCompra(pc.ocCodigo)}</strong> (${formatarMoeda(pc.valor)})`);
+      });
+      if (d.faltaSemEntrada > 0.001) {
+        partesTxt.push(`<strong>${d.faltaSemEntrada} ${d.un}</strong> faltante sem entrada de compra (est. ${formatarMoeda(d.valorFaltaSemEntrada)})`);
+      }
+      if (partesTxt.length === 0) {
+        partesTxt.push(`<strong>0 ${d.un}</strong> do estoque (${formatarMoeda(0)})`);
+      }
+      const excedenteNota = d.sobraIgnoradaTotal > 0
+        ? `<div style="font-size: 10px; color: #047857; margin-top: 2px; white-space: normal; word-break: break-word; overflow-wrap: anywhere;">Excedente de ${d.sobraIgnoradaTotal} ${d.un} permaneceu como saldo no estoque (não somado ao custo do pedido).</div>`
+        : '';
+      return `
+        <div style="margin-top: 4px; padding: 5px 8px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 5px; font-size: 10.5px; color: #1e3a8a; line-height: 1.35; white-space: normal; word-break: break-word; overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box;">
+          <div style="white-space: normal; word-break: break-word; overflow-wrap: anywhere;"><strong>${escaparHtmlCompra(d.nome)}:</strong> ${partesTxt.join(' + ')} = <strong>${formatarMoeda(d.custoItemTotal)} previsto</strong></div>
+          ${excedenteNota}
+        </div>
+      `;
+    }).join('');
+
     // Taxas financeiras estimadas (respeita 0 se zerado)
     const taxaPerc = parseNumInput(p.taxaPagamentoPercentual, 0) / 100;
-    const custoTaxas = parseFloat(((Number(p.valorTotal) || 0) * taxaPerc).toFixed(2));
+    const valorVendaRef = Number(p.valorTotalVenda ?? p.valorTotal) || 0;
+    const custoTaxas = parseFloat((valorVendaRef * taxaPerc).toFixed(2));
 
     const total = parseFloat((custoCostura + custoTecido + custoAviamento + custoEstampa + custoTaxas).toFixed(2));
+    const qtdPrevistaTecido = (p.itens && Array.isArray(p.itens) && p.itens.length > 0)
+      ? parseFloat((temOrigemEstoque ? qtdPrevistaEstoque : qtdPrevistaSobDemanda).toFixed(3))
+      : parseFloat((Number(p.consumoTotalTecido) || 0).toFixed(3));
+    const unidadeTecido = detalhesMaterial[0]?.un || p.itens?.[0]?.unidadeTecido || p.unidadeTecido || 'kg';
+    const estoqueItemIdPrincipal = (detalhesMaterial.find(d => d.estoqueItemId)?.estoqueItemId) || p.estoqueItemId || '';
+    const custoUnitarioTecido = qtdPrevistaTecido > 0
+      ? parseFloat(((temOrigemEstoque ? custoTecidoOrigemEstoque : custoTecido) / qtdPrevistaTecido).toFixed(4))
+      : (detalhesMaterial[0]?.custoMedioBaixa || 0);
 
     return {
       costura: parseFloat(custoCostura.toFixed(2)),
@@ -7048,7 +7532,18 @@
       aviamento: parseFloat(custoAviamento.toFixed(2)),
       estampa: parseFloat(custoEstampa.toFixed(2)),
       taxas: custoTaxas,
-      total: total
+      total: total,
+      temOrigemEstoque,
+      somenteOrigemEstoque: temOrigemEstoque && !temSobDemanda,
+      temVestuarioPronto,
+      custoTecidoSobDemanda: parseFloat(custoTecidoSobDemanda.toFixed(2)),
+      custoTecidoOrigemEstoque: parseFloat(custoTecidoOrigemEstoque.toFixed(2)),
+      qtdPrevistaTecido,
+      unidadeTecido,
+      custoUnitarioTecido,
+      estoqueItemIdPrincipal,
+      detalhesMaterial,
+      resumoOrigemMaterialHtml
     };
   }
   window.ERP.obterCustosPrevistosPedido = obterCustosPrevistosPedido;
@@ -7065,6 +7560,8 @@
     const iniAviamento = realizadoSalvo.aviamento != null ? realizadoSalvo.aviamento : prev.aviamento;
     const iniEstampa = realizadoSalvo.estampa != null ? realizadoSalvo.estampa : prev.estampa;
     const iniTaxas = realizadoSalvo.taxas != null ? realizadoSalvo.taxas : prev.taxas;
+    const iniQtdRealTecido = fechSalvo.qtdRealTecido != null ? Number(fechSalvo.qtdRealTecido) : (prev.qtdPrevistaTecido || 0);
+    const jaAplicouAjusteEstoque = fechSalvo.ajusteEstoqueFechamentoAplicado === true;
 
     const modalId = 'modalFechamentoEntrega';
     let modalEl = document.getElementById(modalId);
@@ -7072,148 +7569,168 @@
       modalEl = document.createElement('div');
       modalEl.id = modalId;
       modalEl.className = 'modal-backdrop';
+    }
+    if (modalEl.parentNode !== document.body) {
       document.body.appendChild(modalEl);
     }
+    modalEl.style.cssText = 'position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, 0.55); box-sizing: border-box;';
 
     const totalPecas = (p.grade && p.grade.total) ? p.grade.total : ((p.itens || []).reduce((acc, it) => acc + (it.grade?.total || 0), 0) || 1);
-    const valorVenda = Number(p.valorTotal) || 0;
+    const valorVenda = Number(p.valorTotalVenda ?? p.valorTotal) || 0;
+    const tituloLinhaMaterial = prev.temVestuarioPronto
+      ? '🧶 Tecidos / 👕 Peça Pronta do Estoque'
+      : '🧶 Tecidos & Malharia';
 
     modalEl.innerHTML = `
-      <div class="modal-content" style="max-width: 820px; border-top: 5px solid #0284c7; max-height: 94vh; overflow-y: auto;">
-        <div class="modal-header" style="display: flex; justify-content: space-between; align-items: flex-start; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0;">
+      <div class="modal-content" style="width: 95vw; max-width: 980px; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; margin: 0 auto; background: #ffffff; border-radius: 12px; padding: 16px 20px; box-shadow: 0 25px 60px -15px rgba(15, 23, 42, 0.45); border-top: 5px solid #0284c7; box-sizing: border-box;">
+        <div class="modal-header" style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: flex-start; padding-bottom: 10px; border-bottom: 1px solid #e2e8f0;">
           <div>
             <div style="display: flex; align-items: center; gap: 8px;">
-              <span style="font-size: 22px;">📦</span>
-              <h3 style="margin: 0; font-size: 18px; font-weight: 800; color: #0f172a;">
+              <span style="font-size: 20px;">📦</span>
+              <h3 style="margin: 0; font-size: 17px; font-weight: 800; color: #0f172a;">
                 Fechamento Operacional: Previsto x Realizado
               </h3>
             </div>
-            <div style="font-size: 12px; color: #64748b; margin-top: 4px;">
+            <div style="font-size: 11.5px; color: #64748b; margin-top: 3px;">
               Pedido <strong>#${p.numero}</strong> • Cliente: <strong>${p.clienteNome || 'Cliente'}</strong> • <strong>${totalPecas} peças</strong> • Venda: <strong>${formatarMoeda(valorVenda)}</strong>
             </div>
           </div>
           <button type="button" class="btn btn-secondary btn-xs" id="btnFecharModalFechamento" style="font-size: 18px; line-height: 1; padding: 4px 8px;">✕</button>
         </div>
 
-        <div class="modal-body" style="padding: 16px 0;">
-          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; font-size: 12px; color: #334155; line-height: 1.45;">
+        <div class="modal-body" style="flex: 1 1 auto; min-height: 0; width: 100%; max-width: 100%; box-sizing: border-box; overflow-y: auto; padding: 10px 4px 10px 0;">
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; font-size: 11.5px; color: #334155; line-height: 1.38;">
             <strong>ℹ️ Apuração Obrigatória de Entrega:</strong> Insira os valores reais efetivamente gastos na produção deste pedido. O sistema comparará com o orçamento previsto e <strong>contabilizará desvios ou prejuízos operacionais na hora</strong> no financeiro e centros de custo.
+            ${prev.temOrigemEstoque ? '<div style="margin-top: 4px; color: #047857; font-weight: 700;">🔒 Trava Financeira de Estoque ativa: ajustes de custo em tecido/peça do estoque atualizam o lucro real do pedido sem gerar nova saída no caixa financeiro.</div>' : ''}
           </div>
 
           <!-- TABELA DE CUSTOS PREVISTO X REALIZADO -->
-          <table class="erp-table" style="margin-bottom: 16px; border: 1px solid #e2e8f0; border-radius: 6px; overflow: hidden;">
+          <div class="fechamento-entrega-table-wrap" style="width: 100%; max-width: 100%; box-sizing: border-box; overflow-x: auto; margin-bottom: 10px;">
+          <table class="erp-table" style="width: 100% !important; min-width: 0 !important; max-width: 100% !important; table-layout: fixed !important; box-sizing: border-box !important; margin: 0; border: 1px solid #e2e8f0; border-radius: 6px; border-collapse: collapse;">
             <thead>
               <tr style="background: #f1f5f9;">
-                <th style="min-width: 200px;">Centro de Custo / Categoria</th>
-                <th style="text-align: right; width: 140px;">Previsto no Orçamento</th>
-                <th style="text-align: right; width: 170px;">Custo Real Efetivo (R$)</th>
-                <th style="text-align: right; width: 140px;">Diferença / Desvio</th>
+                <th style="width: 42%; padding: 7px 10px; white-space: normal;">Centro de Custo / Categoria</th>
+                <th style="width: 16%; text-align: right; padding: 7px 10px; white-space: normal;">Previsto no Orçamento</th>
+                <th style="width: 20%; text-align: right; padding: 7px 10px; white-space: normal;">Custo Real Efetivo (R$)</th>
+                <th style="width: 22%; text-align: right; padding: 7px 10px; white-space: normal;">Diferença / Desvio</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td>
-                  <strong style="color: #0f172a;">🧶 Tecidos & Malharia</strong>
-                  <div style="font-size: 11px; color: #64748b;">Consumo de malhas, brim e ribanas</div>
+                <td style="padding: 6px 10px; white-space: normal; word-break: break-word; overflow-wrap: anywhere; vertical-align: top;">
+                  <strong style="color: #0f172a;">${tituloLinhaMaterial}</strong>
+                  <div style="font-size: 11px; color: #64748b;">Consumo de malhas, brim, ribanas ou peças prontas</div>
+                  ${prev.resumoOrigemMaterialHtml || ''}
+                  ${prev.qtdPrevistaTecido > 0 ? `
+                    <div style="margin-top: 6px; padding: 6px 8px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 11px; color: #0f172a;">
+                      <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                        <label for="inpQtdRealTecido" style="font-weight: 700;">Qtd. Real Usada (${escaparHtmlCompra(prev.unidadeTecido)}):</label>
+                        <input type="number" id="inpQtdRealTecido" class="form-input text-mono" style="width: 96px; padding: 3px 6px; height: 28px; text-align: right; font-weight: 800; font-size: 12px;" value="${iniQtdRealTecido.toFixed(2)}" step="0.01" min="0" ${jaAplicouAjusteEstoque ? 'readonly title="Ajuste de estoque já aplicado no fechamento anterior"' : ''}>
+                        <span style="font-size: 10.5px; color: #64748b;">(Previsto: ${prev.qtdPrevistaTecido} ${escaparHtmlCompra(prev.unidadeTecido)})</span>
+                      </div>
+                      <div id="infoDeltaEstoqueTecido" style="font-size: 10.5px; margin-top: 3px; white-space: normal; word-break: break-word;"></div>
+                    </div>
+                  ` : ''}
                 </td>
-                <td class="text-mono" style="text-align: right; font-weight: 700; color: #475569;">
+                <td class="text-mono" style="padding: 6px 10px; vertical-align: middle; text-align: right; font-weight: 700; color: #475569; white-space: nowrap;">
                   ${formatarMoeda(prev.tecido)}
                 </td>
-                <td>
-                  <input type="number" id="inpRealTecido" class="form-input text-mono" style="text-align: right; font-weight: 800; font-size: 13px;" value="${iniTecido.toFixed(2)}" step="0.50">
+                <td style="padding: 6px 10px; vertical-align: middle;">
+                  <input type="number" id="inpRealTecido" class="form-input text-mono" style="width: 100%; box-sizing: border-box; padding: 5px 8px; height: 32px; text-align: right; font-weight: 800; font-size: 13px;" value="${iniTecido.toFixed(2)}" step="0.50">
                 </td>
-                <td class="text-mono" id="difTecido" style="text-align: right; font-weight: 800; font-size: 12.5px;">-</td>
+                <td class="text-mono" id="difTecido" style="padding: 6px 10px; vertical-align: middle; text-align: right; font-weight: 800; font-size: 12px; white-space: nowrap;">-</td>
               </tr>
               <tr>
-                <td>
+                <td style="padding: 6px 10px; white-space: normal; word-break: break-word; overflow-wrap: anywhere; vertical-align: top;">
                   <strong style="color: #0f172a;">🪡 Costura & Mão de Obra</strong>
                   <div style="font-size: 11px; color: #64748b;">Costureiras internas e facções externas</div>
                 </td>
-                <td class="text-mono" style="text-align: right; font-weight: 700; color: #475569;">
+                <td class="text-mono" style="padding: 6px 10px; vertical-align: middle; text-align: right; font-weight: 700; color: #475569; white-space: nowrap;">
                   ${formatarMoeda(prev.costura)}
                 </td>
-                <td>
-                  <input type="number" id="inpRealCostura" class="form-input text-mono" style="text-align: right; font-weight: 800; font-size: 13px;" value="${iniCostura.toFixed(2)}" step="0.50">
+                <td style="padding: 6px 10px; vertical-align: middle;">
+                  <input type="number" id="inpRealCostura" class="form-input text-mono" style="width: 100%; box-sizing: border-box; padding: 5px 8px; height: 32px; text-align: right; font-weight: 800; font-size: 13px;" value="${iniCostura.toFixed(2)}" step="0.50">
                 </td>
-                <td class="text-mono" id="difCostura" style="text-align: right; font-weight: 800; font-size: 12.5px;">-</td>
+                <td class="text-mono" id="difCostura" style="padding: 6px 10px; vertical-align: middle; text-align: right; font-weight: 800; font-size: 12px; white-space: nowrap;">-</td>
               </tr>
               <tr>
-                <td>
+                <td style="padding: 6px 10px; white-space: normal; word-break: break-word; overflow-wrap: anywhere; vertical-align: top;">
                   <strong style="color: #0f172a;">🏷️ Aviamentos & Embalagem</strong>
                   <div style="font-size: 11px; color: #64748b;">Linhas, zíperes, botões, saquinhos e tags</div>
                 </td>
-                <td class="text-mono" style="text-align: right; font-weight: 700; color: #475569;">
+                <td class="text-mono" style="padding: 6px 10px; vertical-align: middle; text-align: right; font-weight: 700; color: #475569; white-space: nowrap;">
                   ${formatarMoeda(prev.aviamento)}
                 </td>
-                <td>
-                  <input type="number" id="inpRealAviamento" class="form-input text-mono" style="text-align: right; font-weight: 800; font-size: 13px;" value="${iniAviamento.toFixed(2)}" step="0.50">
+                <td style="padding: 6px 10px; vertical-align: middle;">
+                  <input type="number" id="inpRealAviamento" class="form-input text-mono" style="width: 100%; box-sizing: border-box; padding: 5px 8px; height: 32px; text-align: right; font-weight: 800; font-size: 13px;" value="${iniAviamento.toFixed(2)}" step="0.50">
                 </td>
-                <td class="text-mono" id="difAviamento" style="text-align: right; font-weight: 800; font-size: 12.5px;">-</td>
+                <td class="text-mono" id="difAviamento" style="padding: 6px 10px; vertical-align: middle; text-align: right; font-weight: 800; font-size: 12px; white-space: nowrap;">-</td>
               </tr>
               <tr>
-                <td>
+                <td style="padding: 6px 10px; white-space: normal; word-break: break-word; overflow-wrap: anywhere; vertical-align: top;">
                   <strong style="color: #0f172a;">🎨 Estamparia, DTF & Bordado</strong>
                   <div style="font-size: 11px; color: #64748b;">Filme térmico, tinta, poliamida e matrizes</div>
                 </td>
-                <td class="text-mono" style="text-align: right; font-weight: 700; color: #475569;">
+                <td class="text-mono" style="padding: 6px 10px; vertical-align: middle; text-align: right; font-weight: 700; color: #475569; white-space: nowrap;">
                   ${formatarMoeda(prev.estampa)}
                 </td>
-                <td>
-                  <input type="number" id="inpRealEstampa" class="form-input text-mono" style="text-align: right; font-weight: 800; font-size: 13px;" value="${iniEstampa.toFixed(2)}" step="0.50">
+                <td style="padding: 6px 10px; vertical-align: middle;">
+                  <input type="number" id="inpRealEstampa" class="form-input text-mono" style="width: 100%; box-sizing: border-box; padding: 5px 8px; height: 32px; text-align: right; font-weight: 800; font-size: 13px;" value="${iniEstampa.toFixed(2)}" step="0.50">
                 </td>
-                <td class="text-mono" id="difEstampa" style="text-align: right; font-weight: 800; font-size: 12.5px;">-</td>
+                <td class="text-mono" id="difEstampa" style="padding: 6px 10px; vertical-align: middle; text-align: right; font-weight: 800; font-size: 12px; white-space: nowrap;">-</td>
               </tr>
               <tr>
-                <td>
+                <td style="padding: 6px 10px; white-space: normal; word-break: break-word; overflow-wrap: anywhere; vertical-align: top;">
                   <strong style="color: #0f172a;">💳 Taxas Financeiras & Frete</strong>
                   <div style="font-size: 11px; color: #64748b;">Taxas de cartão de crédito e logística</div>
                 </td>
-                <td class="text-mono" style="text-align: right; font-weight: 700; color: #475569;">
+                <td class="text-mono" style="padding: 6px 10px; vertical-align: middle; text-align: right; font-weight: 700; color: #475569; white-space: nowrap;">
                   ${formatarMoeda(prev.taxas)}
                 </td>
-                <td>
-                  <input type="number" id="inpRealTaxas" class="form-input text-mono" style="text-align: right; font-weight: 800; font-size: 13px;" value="${iniTaxas.toFixed(2)}" step="0.50">
+                <td style="padding: 6px 10px; vertical-align: middle;">
+                  <input type="number" id="inpRealTaxas" class="form-input text-mono" style="width: 100%; box-sizing: border-box; padding: 5px 8px; height: 32px; text-align: right; font-weight: 800; font-size: 13px;" value="${iniTaxas.toFixed(2)}" step="0.50">
                 </td>
-                <td class="text-mono" id="difTaxas" style="text-align: right; font-weight: 800; font-size: 12.5px;">-</td>
+                <td class="text-mono" id="difTaxas" style="padding: 6px 10px; vertical-align: middle; text-align: right; font-weight: 800; font-size: 12px; white-space: nowrap;">-</td>
               </tr>
             </tbody>
             <tfoot>
               <tr style="background: #f8fafc; font-weight: 800; border-top: 2px solid #cbd5e1;">
-                <td style="font-size: 13px; color: #0f172a;">TOTAL DOS CUSTOS:</td>
-                <td class="text-mono" style="text-align: right; font-size: 14px; font-weight: 800; color: #475569;">
+                <td style="padding: 7px 10px; font-size: 12.5px; color: #0f172a;">TOTAL DOS CUSTOS:</td>
+                <td class="text-mono" style="padding: 7px 10px; text-align: right; font-size: 13.5px; font-weight: 800; color: #475569; white-space: nowrap;">
                   ${formatarMoeda(prev.total)}
                 </td>
-                <td class="text-mono" id="totalRealTexto" style="text-align: right; font-size: 15px; font-weight: 900; color: #0f172a;">
+                <td class="text-mono" id="totalRealTexto" style="padding: 7px 10px; text-align: right; font-size: 14px; font-weight: 900; color: #0f172a; white-space: nowrap;">
                   R$ 0,00
                 </td>
-                <td class="text-mono" id="totalDifTexto" style="text-align: right; font-size: 14px; font-weight: 900;">
+                <td class="text-mono" id="totalDifTexto" style="padding: 7px 10px; text-align: right; font-size: 13px; font-weight: 900; white-space: normal; word-break: keep-all;">
                   -
                 </td>
               </tr>
             </tfoot>
           </table>
+          </div>
 
           <!-- CARDS DE RESULTADO INDUSTRIAL & IMPACTO NO FINANCEIRO -->
-          <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px;">
-            <div class="card" style="padding: 12px; border-left: 4px solid #6366f1; background: #faf5ff;">
-              <div style="font-size: 11px; color: #6b21a8; font-weight: 700;">FATURAMENTO BRUTO</div>
-              <div class="text-mono" style="font-size: 18px; font-weight: 900; color: #581c87; margin-top: 4px;">
+          <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 10px;">
+            <div class="card" style="padding: 9px 11px; border-left: 4px solid #6366f1; background: #faf5ff;">
+              <div style="font-size: 10.5px; color: #6b21a8; font-weight: 700;">FATURAMENTO BRUTO</div>
+              <div class="text-mono" style="font-size: 16px; font-weight: 900; color: #581c87; margin-top: 2px;">
                 ${formatarMoeda(valorVenda)}
               </div>
               <div style="font-size: 10px; color: #9333ea; margin-top: 2px;">Valor total cobrado do cliente</div>
             </div>
 
-            <div class="card" id="cardResultadoOperacional" style="padding: 12px; border-left: 4px solid #16a34a; background: #f0fdf4;">
-              <div style="font-size: 11px; font-weight: 700;" id="labelResultadoOperacional">DESVIO OPERACIONAL</div>
-              <div class="text-mono" id="valorResultadoOperacional" style="font-size: 18px; font-weight: 900; margin-top: 4px;">
+            <div class="card" id="cardResultadoOperacional" style="padding: 9px 11px; border-left: 4px solid #16a34a; background: #f0fdf4;">
+              <div style="font-size: 10.5px; font-weight: 700;" id="labelResultadoOperacional">DESVIO OPERACIONAL</div>
+              <div class="text-mono" id="valorResultadoOperacional" style="font-size: 16px; font-weight: 900; margin-top: 2px;">
                 R$ 0,00
               </div>
               <div style="font-size: 10px; margin-top: 2px;" id="subResultadoOperacional">Calculando...</div>
             </div>
 
-            <div class="card" style="padding: 12px; border-left: 4px solid #0284c7; background: #f0f9ff;">
-              <div style="font-size: 11px; color: #0369a1; font-weight: 700;">LUCRO LÍQUIDO REALIZADO</div>
-              <div class="text-mono" id="lucroRealizadoTexto" style="font-size: 18px; font-weight: 900; color: #0c4a6e; margin-top: 4px;">
+            <div class="card" style="padding: 9px 11px; border-left: 4px solid #0284c7; background: #f0f9ff;">
+              <div style="font-size: 10.5px; color: #0369a1; font-weight: 700;">LUCRO LÍQUIDO REALIZADO</div>
+              <div class="text-mono" id="lucroRealizadoTexto" style="font-size: 16px; font-weight: 900; color: #0c4a6e; margin-top: 2px;">
                 R$ 0,00
               </div>
               <div style="font-size: 10px; color: #0284c7; margin-top: 2px;" id="margemRealizadaTexto">Margem Real: 0%</div>
@@ -7221,10 +7738,10 @@
           </div>
 
           <!-- ALERTA DE LANÇAMENTO CONTÁBIL -->
-          <div id="boxAlertaContabil" style="border-radius: 8px; padding: 12px 14px; font-size: 11.5px; line-height: 1.4; display: none;"></div>
+          <div id="boxAlertaContabil" style="border-radius: 8px; padding: 8px 12px; font-size: 11px; line-height: 1.35; display: none;"></div>
         </div>
 
-        <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 10px; padding-top: 12px; border-top: 1px solid #e2e8f0;">
+        <div class="modal-footer" style="flex-shrink: 0; display: flex; justify-content: flex-end; gap: 10px; padding-top: 10px; border-top: 1px solid #e2e8f0; background: #ffffff;">
           <button type="button" class="btn btn-secondary" id="btnCancelarFechamento">Cancelar</button>
           <button type="button" class="btn btn-primary" id="btnConfirmarFechamento" style="background: #16a34a; border-color: #16a34a; font-weight: 800; padding: 8px 18px;">
             ✓ Confirmar Fechamento & Entregar ao Cliente
@@ -7233,7 +7750,23 @@
       </div>
     `;
 
-    modalEl.style.display = 'flex';
+    function calcularDesvioFinanceiroLancavel(rTec, rCost, rAv, rEst, rTax) {
+      const difTec = parseFloat((rTec - prev.tecido).toFixed(2));
+      const difOutros = parseFloat(((rCost - prev.costura) + (rAv - prev.aviamento) + (rEst - prev.estampa) + (rTax - prev.taxas)).toFixed(2));
+      if (!prev.temOrigemEstoque) {
+        const desvioTotal = parseFloat((difTec + difOutros).toFixed(2));
+        return desvioTotal > 0 ? desvioTotal : 0;
+      }
+      if (prev.somenteOrigemEstoque) {
+        // TRAVA FINANCEIRA CRÍTICA: ajustes de tecido/peça de estoque NUNCA geram nova saída no Financeiro
+        return difOutros > 0 ? difOutros : 0;
+      }
+      // Pedido misto (Sob Demanda + Estoque): apenas a fração proporcional Sob Demanda pode impactar Financeiro
+      const proporcaoSob = prev.tecido > 0 ? (prev.custoTecidoSobDemanda / prev.tecido) : 0;
+      const desvioTecSob = difTec > 0 ? parseFloat((difTec * proporcaoSob).toFixed(2)) : 0;
+      const soma = parseFloat((desvioTecSob + difOutros).toFixed(2));
+      return soma > 0 ? soma : 0;
+    }
 
     function recalcularTabela() {
       const rTec = parseFloat(document.getElementById('inpRealTecido')?.value || 0);
@@ -7268,6 +7801,7 @@
 
       const totalReal = rTec + rCost + rAv + rEst + rTax;
       const totalDif = totalReal - prev.total;
+      const desvioFin = calcularDesvioFinanceiroLancavel(rTec, rCost, rAv, rEst, rTax);
 
       const elTotReal = document.getElementById('totalRealTexto');
       if (elTotReal) elTotReal.textContent = formatarMoeda(totalReal);
@@ -7304,7 +7838,6 @@
       const boxAlerta = document.getElementById('boxAlertaContabil');
 
       if (totalDif > 0.01) {
-        // Prejuízo / Estouro Operacional
         if (cardRes) {
           cardRes.style.borderLeftColor = '#dc2626';
           cardRes.style.background = '#fef2f2';
@@ -7323,17 +7856,26 @@
         }
         if (boxAlerta) {
           boxAlerta.style.display = 'block';
-          boxAlerta.style.background = '#fff1f2';
-          boxAlerta.style.border = '1.5px solid #fecdd3';
-          boxAlerta.style.color = '#9f1239';
-          boxAlerta.innerHTML = `
-            <strong>🚨 Impacto Contábil Imediato:</strong> O custo real superou o orçamento previsto em <strong>${formatarMoeda(totalDif)}</strong>. 
-            Ao confirmar, este desvio será <strong>lançado automaticamente no Financeiro como Despesa Operacional / Prejuízo de Produção</strong> 
-            no Centro de Custo <strong>CC-03 (Produção: Costura & Facções)</strong> e debitado do Fluxo de Caixa.
-          `;
+          if (desvioFin > 0.01) {
+            boxAlerta.style.background = '#fff1f2';
+            boxAlerta.style.border = '1.5px solid #fecdd3';
+            boxAlerta.style.color = '#9f1239';
+            boxAlerta.innerHTML = `
+              <strong>🚨 Impacto Contábil Imediato:</strong> O desvio operacional lançável de <strong>${formatarMoeda(desvioFin)}</strong>
+              será <strong>lançado automaticamente no Financeiro como Despesa Operacional / Prejuízo de Produção</strong>
+              no Centro de Custo <strong>CC-03 (Produção: Costura & Facções)</strong> e debitado do Fluxo de Caixa.
+              ${prev.temOrigemEstoque ? '<br><span style="font-size: 10.5px;">🔒 Variações no custo do insumo retirado do estoque não geram nova saída financeira.</span>' : ''}
+            `;
+          } else {
+            boxAlerta.style.background = '#f0fdf4';
+            boxAlerta.style.border = '1px solid #bbf7d0';
+            boxAlerta.style.color = '#166534';
+            boxAlerta.innerHTML = `
+              <strong>🔒 Trava Financeira de Estoque Aplicada:</strong> A diferença de <strong>+${formatarMoeda(totalDif)}</strong> refere-se ao custo do insumo de estoque (já lançado na entrada original / compra vinculada). O Lucro Real do pedido será atualizado sem gerar nova saída no Financeiro.
+            `;
+          }
         }
       } else {
-        // Economia de Produção
         if (cardRes) {
           cardRes.style.borderLeftColor = '#16a34a';
           cardRes.style.background = '#f0fdf4';
@@ -7352,30 +7894,91 @@
         }
         if (boxAlerta) {
           boxAlerta.style.display = 'block';
-          boxAlerta.style.background = '#f0fdf4';
-          boxAlerta.style.border = '1px solid #bbf7d0';
-          boxAlerta.style.color = '#166534';
-          boxAlerta.innerHTML = `
-            <strong>✓ Produção Eficiente:</strong> A fábrica operou rigorosamente dentro do orçamento orçado (${formatarMoeda(prev.total)}). 
-            Nenhum prejuízo adicional será gerado no financeiro.
-          `;
+          if (desvioFin > 0.01) {
+            boxAlerta.style.background = '#fff1f2';
+            boxAlerta.style.border = '1.5px solid #fecdd3';
+            boxAlerta.style.color = '#9f1239';
+            boxAlerta.innerHTML = `
+              <strong>🚨 Impacto Contábil Imediato:</strong> Há desvio de <strong>${formatarMoeda(desvioFin)}</strong> em costura/aviamentos/outros que será lançado em <strong>CC-03</strong> ao confirmar.
+            `;
+          } else {
+            boxAlerta.style.background = '#f0fdf4';
+            boxAlerta.style.border = '1px solid #bbf7d0';
+            boxAlerta.style.color = '#166534';
+            boxAlerta.innerHTML = `
+              <strong>✓ Produção Eficiente:</strong> A fábrica operou rigorosamente dentro do orçamento orçado (${formatarMoeda(prev.total)}).
+              Nenhuma nova saída financeira será gerada.
+            `;
+          }
         }
       }
     }
+
+    function atualizarPreviewDeltaEstoque() {
+      const infoEl = document.getElementById('infoDeltaEstoqueTecido');
+      if (!infoEl || !(prev.qtdPrevistaTecido > 0)) return;
+      const inpQtd = document.getElementById('inpQtdRealTecido');
+      const qtdReal = Math.max(0, parseFloat(inpQtd?.value || 0) || 0);
+      const delta = parseFloat((qtdReal - prev.qtdPrevistaTecido).toFixed(3));
+      const un = escaparHtmlCompra(prev.unidadeTecido || 'kg');
+
+      if (jaAplicouAjusteEstoque) {
+        const dSalvo = Number(fechSalvo.deltaEstoqueAplicado) || 0;
+        const sinal = dSalvo > 0 ? '+' : '';
+        infoEl.style.color = '#0369a1';
+        infoEl.innerHTML = `🔒 Ajuste de estoque já aplicado no fechamento anterior (delta: <strong>${sinal}${dSalvo} ${un}</strong>).`;
+        return;
+      }
+      if (!prev.temOrigemEstoque || !prev.estoqueItemIdPrincipal) {
+        infoEl.style.color = '#64748b';
+        if (Math.abs(delta) < 0.001) {
+          infoEl.textContent = 'Consumo igual ao previsto no orçamento.';
+        } else {
+          infoEl.textContent = `Diferença de consumo: ${delta > 0 ? '+' : '-'}${Math.abs(delta).toFixed(2)} ${un} (sem vínculo direto com saldo de estoque).`;
+        }
+        return;
+      }
+      if (Math.abs(delta) < 0.001) {
+        infoEl.style.color = '#64748b';
+        infoEl.textContent = '✓ Consumo igual ao previsto (sem ajuste de estoque).';
+      } else if (delta > 0) {
+        infoEl.style.color = '#b91c1c';
+        infoEl.innerHTML = `⬇️ Perda / consumo a mais: descontará <strong>${delta.toFixed(2)} ${un}</strong> do saldo do estoque.`;
+      } else {
+        infoEl.style.color = '#047857';
+        infoEl.innerHTML = `⬆️ Sobra no corte: devolverá <strong>${Math.abs(delta).toFixed(2)} ${un}</strong> ao saldo do estoque.`;
+      }
+    }
+
+    document.getElementById('inpQtdRealTecido')?.addEventListener('input', () => {
+      const inpQtd = document.getElementById('inpQtdRealTecido');
+      const inpVal = document.getElementById('inpRealTecido');
+      const qtdReal = Math.max(0, parseFloat(inpQtd?.value || 0) || 0);
+      if (inpVal && prev.custoUnitarioTecido > 0) {
+        inpVal.value = parseFloat((qtdReal * prev.custoUnitarioTecido).toFixed(2)).toFixed(2);
+      }
+      atualizarPreviewDeltaEstoque();
+      recalcularTabela();
+    });
 
     ['inpRealTecido', 'inpRealCostura', 'inpRealAviamento', 'inpRealEstampa', 'inpRealTaxas'].forEach(id => {
       document.getElementById(id)?.addEventListener('input', recalcularTabela);
     });
 
+    atualizarPreviewDeltaEstoque();
     recalcularTabela();
 
-    function fecharModal() {
+    function fecharModal(confirmado = false) {
       if (modalEl) modalEl.remove();
       if (typeof atualizarTravaScrollFundo === 'function') atualizarTravaScrollFundo();
+      if (!confirmado) {
+        if (abaAtiva === 'envios' && typeof renderizarEnvios === 'function') renderizarEnvios();
+        else if (abaAtiva === 'pedidos' && typeof renderizarPedidos === 'function') renderizarPedidos();
+      }
     }
 
-    document.getElementById('btnFecharModalFechamento')?.addEventListener('click', fecharModal);
-    document.getElementById('btnCancelarFechamento')?.addEventListener('click', fecharModal);
+    document.getElementById('btnFecharModalFechamento')?.addEventListener('click', () => fecharModal(false));
+    document.getElementById('btnCancelarFechamento')?.addEventListener('click', () => fecharModal(false));
 
     document.getElementById('btnConfirmarFechamento')?.addEventListener('click', () => {
       const rTec = parseFloat(document.getElementById('inpRealTecido')?.value || 0);
@@ -7386,7 +7989,86 @@
 
       const totalReal = parseFloat((rTec + rCost + rAv + rEst + rTax).toFixed(2));
       const desvio = parseFloat((totalReal - prev.total).toFixed(2));
+      const desvioFinanceiro = calcularDesvioFinanceiroLancavel(rTec, rCost, rAv, rEst, rTax);
       const hojeIso = new Date().toISOString().split('T')[0];
+
+      const inpQtdEl = document.getElementById('inpQtdRealTecido');
+      const qtdRealUsada = prev.qtdPrevistaTecido > 0
+        ? Math.max(0, parseFloat(inpQtdEl ? inpQtdEl.value : prev.qtdPrevistaTecido) || 0)
+        : 0;
+      const deltaTecido = prev.qtdPrevistaTecido > 0
+        ? parseFloat((qtdRealUsada - prev.qtdPrevistaTecido).toFixed(3))
+        : 0;
+
+      // 1A. Reflexo real no Estoque (somente 1x, protegido por ajusteEstoqueFechamentoAplicado)
+      let ajusteAplicadoAgora = false;
+      if (!jaAplicouAjusteEstoque && prev.temOrigemEstoque && prev.estoqueItemIdPrincipal && Math.abs(deltaTecido) >= 0.001) {
+        const itemEst = (db.estoque || []).find(e => e && e.id === prev.estoqueItemIdPrincipal);
+        if (itemEst) {
+          const saldoAnt = Number(itemEst.saldoAtual) || 0;
+          const custoUnitEst = Number(itemEst.custoMedioUnitario) || prev.custoUnitarioTecido || 0;
+          const unidadeEst = itemEst.unidade || prev.unidadeTecido || 'kg';
+          if (!Array.isArray(db.historicoEstoque)) db.historicoEstoque = [];
+
+          if (deltaTecido > 0) {
+            const qtdAjuste = parseFloat(deltaTecido.toFixed(3));
+            const novoSaldo = Math.max(0, parseFloat((saldoAnt - qtdAjuste).toFixed(3)));
+            itemEst.saldoAtual = novoSaldo;
+            itemEst.ultimaModificacaoMs = Date.now();
+            const motivoAjuste = `Ajuste de perda / consumo real - Fechamento Pedido #${p.numero}`;
+            db.historicoEstoque.unshift({
+              id: `AJU-SAI-${p.numero}-${Date.now().toString().slice(-5)}`,
+              tipo: 'saida',
+              itemId: itemEst.id,
+              itemCodigo: itemEst.codigo || '',
+              itemDescricao: itemEst.descricao || '',
+              quantidade: qtdAjuste,
+              unidade: unidadeEst,
+              custoUnitario: custoUnitEst,
+              valorTotal: parseFloat((qtdAjuste * custoUnitEst).toFixed(2)),
+              saldoAnterior: saldoAnt,
+              novoSaldo: novoSaldo,
+              motivo: motivoAjuste,
+              origem: motivoAjuste,
+              pedidoId: p.id,
+              pedidoNumero: p.numero,
+              origemAjusteFechamento: true,
+              responsavel: 'Almoxarifado & Chão de Fábrica',
+              data: new Date().toISOString(),
+              ultimaModificacaoMs: Date.now()
+            });
+            ajusteAplicadoAgora = true;
+          } else if (deltaTecido < 0) {
+            const qtdAjuste = parseFloat(Math.abs(deltaTecido).toFixed(3));
+            const novoSaldo = parseFloat((saldoAnt + qtdAjuste).toFixed(3));
+            itemEst.saldoAtual = novoSaldo;
+            itemEst.ultimaModificacaoMs = Date.now();
+            const motivoAjuste = `Sobra de consumo real - Fechamento Pedido #${p.numero}`;
+            db.historicoEstoque.unshift({
+              id: `AJU-ENT-${p.numero}-${Date.now().toString().slice(-5)}`,
+              tipo: 'entrada',
+              itemId: itemEst.id,
+              itemCodigo: itemEst.codigo || '',
+              itemDescricao: itemEst.descricao || '',
+              quantidade: qtdAjuste,
+              unidade: unidadeEst,
+              custoUnitario: custoUnitEst,
+              valorTotal: parseFloat((qtdAjuste * custoUnitEst).toFixed(2)),
+              saldoAnterior: saldoAnt,
+              novoSaldo: novoSaldo,
+              motivo: motivoAjuste,
+              origem: motivoAjuste,
+              pedidoId: p.id,
+              pedidoNumero: p.numero,
+              origemAjusteFechamento: true,
+              responsavel: 'Almoxarifado & Chão de Fábrica',
+              data: new Date().toISOString(),
+              ultimaModificacaoMs: Date.now()
+            });
+            ajusteAplicadoAgora = true;
+          }
+        }
+      }
 
       // 1. Grava no objeto do Pedido o fechamento consolidado
       p.fechamentoReal = {
@@ -7400,7 +8082,14 @@
           taxas: rTax,
           total: totalReal
         },
+        qtdPrevistaTecido: prev.qtdPrevistaTecido,
+        qtdRealTecido: qtdRealUsada,
+        unidadeTecido: prev.unidadeTecido,
+        ajusteEstoqueFechamentoAplicado: jaAplicouAjusteEstoque || ajusteAplicadoAgora,
+        deltaEstoqueAplicado: jaAplicouAjusteEstoque ? (fechSalvo.deltaEstoqueAplicado ?? 0) : (ajusteAplicadoAgora ? deltaTecido : 0),
+        estoqueItemIdAjustado: jaAplicouAjusteEstoque ? (fechSalvo.estoqueItemIdAjustado || '') : (ajusteAplicadoAgora ? prev.estoqueItemIdPrincipal : ''),
         desvio: desvio,
+        desvioFinanceiroLancado: desvioFinanceiro,
         prejuizo: desvio > 0 ? desvio : 0,
         economia: desvio < 0 ? Math.abs(desvio) : 0,
         faturamento: valorVenda,
@@ -7408,15 +8097,14 @@
         responsavel: 'Almoxarifado & Chão de Fábrica'
       };
 
-      // 2. CONTABILIZAÇÃO FINANCEIRA DE PREJUÍZO OPERACIONAL (SE HOUVER DESVIO POSITIVO)
+      // 2. CONTABILIZAÇÃO FINANCEIRA DE PREJUÍZO OPERACIONAL (RESPEITANDO A TRAVA DE ESTOQUE)
       const idDespPrej = `DESP-PREJ-${p.numero}`;
       const idLanPrej = `LAN-PREJ-${p.numero}`;
 
       if (!Array.isArray(db.despesasFixas)) db.despesasFixas = [];
       if (!Array.isArray(db.lancamentosFinanceiros)) db.lancamentosFinanceiros = [];
 
-      if (desvio > 0) {
-        // Registra a Despesa Operacional de Prejuízo
+      if (desvioFinanceiro > 0) {
         const despExistente = db.despesasFixas.find(d => d.id === idDespPrej);
         if (!despExistente) {
           db.despesasFixas.push({
@@ -7430,20 +8118,19 @@
             categoria: 'Desvio Operacional / Prejuízo de Produção',
             centroCusto: 'CC-03',
             fornecedorFavorecido: 'Oficina / Fábrica (Desvio Interno)',
-            valor: desvio,
-            valorMensal: desvio,
+            valor: desvioFinanceiro,
+            valorMensal: desvioFinanceiro,
             dataVencimento: hojeIso,
             recorrencia: 'Única',
             formaPagamentoPrevista: 'Ajuste Operacional',
             status: 'Pago'
           });
         } else {
-          despExistente.valor = desvio;
-          despExistente.valorMensal = desvio;
+          despExistente.valor = desvioFinanceiro;
+          despExistente.valorMensal = desvioFinanceiro;
           despExistente.status = 'Pago';
         }
 
-        // Lança saída no Livro Caixa para abater do saldo real e DRE
         const lanExistente = db.lancamentosFinanceiros.find(l => l.id === idLanPrej);
         if (!lanExistente) {
           db.lancamentosFinanceiros.push({
@@ -7454,16 +8141,15 @@
             descricao: `Desvio Operacional / Prejuízo • Pedido #${p.numero} (${p.clienteNome || 'Cliente'})`,
             categoria: 'Desvio Operacional / Prejuízo de Produção',
             centroCusto: 'CC-03',
-            valor: desvio,
+            valor: desvioFinanceiro,
             data: hojeIso,
             status: 'Pago',
             origem: 'Fechamento Previsto x Realizado'
           });
         } else {
-          lanExistente.valor = desvio;
+          lanExistente.valor = desvioFinanceiro;
         }
       } else {
-        // Se não houve prejuízo, expurga eventuais lançamentos antigos de prejuízo desse pedido
         db.despesasFixas = db.despesasFixas.filter(d => d.id !== idDespPrej);
         db.lancamentosFinanceiros = db.lancamentosFinanceiros.filter(l => l.id !== idLanPrej);
       }
@@ -7483,15 +8169,21 @@
         os.ultimaModificacaoMs = Date.now();
       }
 
+      if (typeof sincronizarEnvioComFinanceiroENfe === 'function') {
+        sincronizarEnvioComFinanceiroENfe(p);
+      }
+
       salvarEstado(true);
       atualizarBadges();
       renderizarPedidos();
-      fecharModal();
+      if (ajusteAplicadoAgora && abaAtiva === 'estoque' && typeof renderizarEstoque === 'function') renderizarEstoque();
+      if (abaAtiva === 'envios' && typeof renderizarEnvios === 'function') renderizarEnvios();
+      fecharModal(true);
 
-      if (desvio > 0) {
-        mostrarToast(`⚠️ Pedido #${p.numero} entregue! Prejuízo de ${formatarMoeda(desvio)} lançado no Financeiro (CC-03).`, 'yellow');
+      if (desvioFinanceiro > 0) {
+        mostrarToast(`⚠️ Pedido #${p.numero} entregue! Prejuízo de ${formatarMoeda(desvioFinanceiro)} lançado no Financeiro (CC-03).`, 'yellow');
       } else {
-        mostrarToast(`✓ Pedido #${p.numero} entregue e finalizado com sucesso! Sem desvios.`, 'green');
+        mostrarToast(`✓ Pedido #${p.numero} entregue e finalizado com sucesso! Sem novos desvios financeiros.`, 'green');
       }
 
       // Abre WhatsApp para notificar cliente
@@ -8510,14 +9202,15 @@
       const modalidade = document.getElementById('selectLinkModalidade')?.value || 'corporativo';
       const grupo = document.getElementById('inputLinkGrupo')?.value.trim();
 
-      // Próximo número sequencial do pedido
-      const proxNum = Math.max(100, ...(db.pedidos || []).map(p => parseInt(p.numero, 10) || 0)) + 1;
+      // Próximo número sequencial monotônico do pedido
+      const proxNum = reservarProximoNumeroRegistro('Pedido');
       const pedId = `PED-${proxNum}`;
       const codigoValidacaoLink = gerarCodigoValidacaoPedido();
 
       const novoPed = {
         id: pedId,
         numero: proxNum,
+        ultimaModificacaoMs: Date.now(),
         clienteNome: nomeFinal,
         clienteTelefone: telFinal,
         produtoNome: modalidade === 'time' ? 'Uniforme Esportivo / Time' : 'Uniforme Corporativo / Colaboradores',
@@ -9442,6 +10135,9 @@
 
                     <div id="alertaGradeVestuarioDisponivel" style="margin-top: 8px; font-size: 11px; color: #9a3412; line-height: 1.4; background: #fff7ed; padding: 6px 10px; border-radius: 4px; border: 1px solid #fed7aa; display: none;">
                     </div>
+                  </div>
+
+                  <div id="alertaEstoqueInsuficientePedido" style="display: none; margin-top: 10px; background: #fef2f2; border: 1.5px solid #fca5a5; border-left: 4px solid #dc2626; border-radius: 6px; padding: 10px 12px; color: #7f1d1d; font-size: 11.5px; line-height: 1.45;">
                   </div>
                 </div>
 
@@ -10517,21 +11213,32 @@
       const boxVest = document.getElementById('boxSeletorVestuarioPronto');
       const selTec = document.getElementById('selEstoqueItemAlvo');
       const selVest = document.getElementById('selEstoqueVestuarioAlvo');
+      const alertaGradeVest = document.getElementById('alertaGradeVestuarioDisponivel');
 
       if (it.isVestuarioPronto) {
         if (radVest) radVest.checked = true;
         if (boxVest) boxVest.style.display = 'block';
         if (boxTec) boxTec.style.display = 'none';
-        if (selVest && it.estoqueItemId) selVest.value = it.estoqueItemId;
+        if (selVest) selVest.value = it.estoqueItemId || '';
+        const itemVest = (db.estoque || []).find(x => x.id === it.estoqueItemId);
+        if (alertaGradeVest && itemVest) {
+          const gradeTexto = itemVest.gradeEstoque ? Object.keys(itemVest.gradeEstoque).filter(k => k !== 'total' && itemVest.gradeEstoque[k] > 0).map(k => `${k.replace(/^num/i, '').toUpperCase()}: ${itemVest.gradeEstoque[k]}`).join(' | ') : 'Sem grade';
+          alertaGradeVest.innerHTML = `✓ <strong>Saldo Físico Disponível:</strong> ${itemVest.saldoAtual} peças no total.<br><span style="font-family: monospace; font-size: 10.5px; display: inline-block; margin-top: 3px;">${gradeTexto}</span><br>Custo médio da peça lisa: <strong>${formatarMoeda(itemVest.custoMedioUnitario)}</strong>. Corte e costura dispensados.`;
+          alertaGradeVest.style.display = 'block';
+        } else if (alertaGradeVest) {
+          alertaGradeVest.style.display = 'none';
+        }
       } else if (it.utilizarEstoque) {
         if (radTec) radTec.checked = true;
         if (boxTec) boxTec.style.display = 'block';
         if (boxVest) boxVest.style.display = 'none';
-        if (selTec && it.estoqueItemId) selTec.value = it.estoqueItemId;
+        if (selTec) selTec.value = it.estoqueItemId || '';
+        if (alertaGradeVest) alertaGradeVest.style.display = 'none';
       } else {
         if (radConf) radConf.checked = true;
         if (boxTec) boxTec.style.display = 'none';
         if (boxVest) boxVest.style.display = 'none';
+        if (alertaGradeVest) alertaGradeVest.style.display = 'none';
       }
 
       // Renderiza as aplicações de personalização
@@ -11863,6 +12570,81 @@
       return { tipo, raw, descontoReais, descontoPerc };
     }
 
+    function atualizarAlertaEstoqueInsuficienteModal(itAtivo, consumoTotalTecidoModelo, totalPecasItem, siglaUn) {
+      const boxAlerta = document.getElementById('alertaEstoqueInsuficientePedido');
+      if (!boxAlerta) return;
+
+      const isVestuario = !!(itAtivo && (itAtivo.isVestuarioPronto || itAtivo.modoOrigemMaterial === 'vestuario_pronto'));
+      const isTecidoEstoque = !isVestuario && !!(itAtivo && (itAtivo.utilizarEstoque || itAtivo.modoOrigemMaterial === 'tecido_estoque'));
+
+      if ((!isTecidoEstoque && !isVestuario) || !itAtivo.estoqueItemId) {
+        boxAlerta.style.display = 'none';
+        boxAlerta.innerHTML = '';
+        if (itAtivo) itAtivo.estoqueFaltaPrevista = 0;
+        return;
+      }
+
+      const itemEst = (db.estoque || []).find(e => e.id === itAtivo.estoqueItemId);
+      if (!itemEst) {
+        boxAlerta.style.display = 'none';
+        boxAlerta.innerHTML = '';
+        itAtivo.estoqueFaltaPrevista = 0;
+        return;
+      }
+
+      if (isTecidoEstoque) {
+        const necessario = totalPecasItem > 0 ? parseFloat(Number(consumoTotalTecidoModelo || 0).toFixed(2)) : 0;
+        const disponivel = parseFloat((Number(itemEst.saldoAtual) || 0).toFixed(2));
+        const un = itemEst.unidade || siglaUn || 'kg';
+        if (necessario > disponivel + 0.001) {
+          const falta = parseFloat((necessario - disponivel).toFixed(2));
+          itAtivo.estoqueFaltaPrevista = falta;
+          boxAlerta.innerHTML = `
+            <div style="font-weight: 800; color: #991b1b; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
+              <span>⚠️ Estoque insuficiente para este pedido</span>
+            </div>
+            <div style="margin-bottom: 5px;">
+              Necessário: <strong>${necessario.toFixed(2)} ${un}</strong> • Disponível em estoque: <strong>${disponivel.toFixed(2)} ${un}</strong> •
+              <span style="background: #fee2e2; color: #b91c1c; padding: 1px 6px; border-radius: 4px; font-weight: 800;">Falta exata: ${falta.toFixed(2)} ${un}</span>
+            </div>
+            <div style="font-size: 11px; color: #7f1d1d;">
+              O insumo faltante (<strong>${falta.toFixed(2)} ${un}</strong> de <em>${itemEst.descricao}</em>) ficará disponível para gerar ordem de compra na aba <strong>"Facções / Terceirizados &amp; MRP Têxtil &gt; Explosão de Matéria-Prima"</strong>.
+            </div>
+          `;
+          boxAlerta.style.display = 'block';
+        } else {
+          boxAlerta.style.display = 'none';
+          boxAlerta.innerHTML = '';
+          itAtivo.estoqueFaltaPrevista = 0;
+        }
+        return;
+      }
+
+      const necessario = parseInt(totalPecasItem, 10) || 0;
+      const disponivel = parseInt(itemEst.saldoAtual, 10) || 0;
+      if (necessario > 0 && necessario > disponivel) {
+        const falta = necessario - disponivel;
+        itAtivo.estoqueFaltaPrevista = falta;
+        boxAlerta.innerHTML = `
+          <div style="font-weight: 800; color: #991b1b; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
+            <span>⚠️ Estoque insuficiente de peças prontas</span>
+          </div>
+          <div style="margin-bottom: 5px;">
+            Necessário: <strong>${necessario} peça(s)</strong> • Disponível em estoque: <strong>${disponivel} peça(s)</strong> •
+            <span style="background: #fee2e2; color: #b91c1c; padding: 1px 6px; border-radius: 4px; font-weight: 800;">Falta exata: ${falta} peça(s)</span>
+          </div>
+          <div style="font-size: 11px; color: #7f1d1d;">
+            O insumo faltante (<strong>${falta} peça(s)</strong> de <em>${itemEst.descricao}</em>) ficará disponível para gerar ordem de compra na aba <strong>"Facções / Terceirizados &amp; MRP Têxtil &gt; Explosão de Matéria-Prima"</strong>.
+          </div>
+        `;
+        boxAlerta.style.display = 'block';
+      } else {
+        boxAlerta.style.display = 'none';
+        boxAlerta.innerHTML = '';
+        itAtivo.estoqueFaltaPrevista = 0;
+      }
+    }
+
     function recalcularBenchmarkModal() {
       sincronizarItemAtivoDoDOM();
 
@@ -11962,6 +12744,7 @@
         itAtivo.custoTecidoUnitarioPonderado = custoTecidoUnitario;
       }
       itAtivo.unidadeTecido = unidadeTec;
+      atualizarAlertaEstoqueInsuficienteModal(itAtivo, consumoTotalTecidoModelo, totalPecasItem, siglaUn);
 
       // Atualiza badges dinâmicos de consumo base e média da grade no DOM
       const badgePonderado = document.getElementById('badgeConsumoPonderadoReal');
@@ -13620,8 +14403,7 @@
       return;
     }
 
-    const maxNum = (db.pedidos || []).reduce((max, p) => Math.max(max, parseInt(p.numero, 10) || 0), 100);
-    const novoNum = maxNum >= 100 ? maxNum + 1 : 101;
+    const novoNum = reservarProximoNumeroRegistro(tipoRegistro);
     const novoId = tipoRegistro === 'Orcamento' ? `ORC-${novoNum}` : `PED-${novoNum}`;
 
     const novoRegistro = {
@@ -15077,8 +15859,10 @@
 
     // Botão Salvar Apenas Orçamento na Tela 2 (com condições de pagamento, sem gerar OS nem lançar no Financeiro)
     document.getElementById('btnSalvarOrcamentoTela2')?.addEventListener('click', () => {
-      const maxNum = (db.pedidos || []).reduce((max, p) => Math.max(max, parseInt(p.numero, 10) || 0), 100);
-      const novoNum = dadosBase.numero || (maxNum >= 100 ? maxNum + 1 : 101);
+      const numExistenteOrc = parseInt(dadosBase.numero, 10) || 0;
+      const novoNum = numExistenteOrc > 0
+        ? (garantirContadoresMonotonicosDb(db, numExistenteOrc), numExistenteOrc)
+        : reservarProximoNumeroRegistro('Orcamento');
       const novoId = dadosBase.id || `ORC-${novoNum}`;
 
       const pag = coletarPagamentoTela2(novoNum, true);
@@ -15228,8 +16012,13 @@
       const artesLista = coletarArtesTela2();
 
       // 3. Validação das Condições Comerciais, Entrada, Saldo e Taxas
-      const maxNum = (db.pedidos || []).reduce((max, p) => Math.max(max, parseInt(p.numero, 10) || 0), 100);
-      const novoNum = dadosBase.numero || (maxNum >= 100 ? maxNum + 1 : 101);
+      const numExistentePed = parseInt(dadosBase.numero, 10) || 0;
+      const ehPromocaoOrcamento = !!(dadosBase.id && /^ORC-/i.test(String(dadosBase.id)));
+      const colisaoPedExistente = ehPromocaoOrcamento && numExistentePed > 0 &&
+        (db.pedidos || []).some(p => p && String(p.id) === `PED-${numExistentePed}` && String(p.id) !== String(dadosBase.id));
+      const novoNum = (numExistentePed > 0 && !colisaoPedExistente)
+        ? (garantirContadoresMonotonicosDb(db, numExistentePed), numExistentePed)
+        : reservarProximoNumeroRegistro('Pedido');
       const novoId = `PED-${novoNum}`;
 
       const pag = coletarPagamentoTela2(novoNum, false);
@@ -15326,8 +16115,17 @@
         valorTotalVenda: totalVendaFinal,
         custoTotalEstimado: custoTotalFinal,
         custoTecidoTotal: (dadosBase.itens && dadosBase.itens.length > 0)
-          ? dadosBase.itens.reduce((acc, it) => acc + (numOuPadrao(it.custoTecidoKg, 48.50) * numOuPadrao(it.consumoTecido, 0.28) * (1 + (numOuPadrao(it.margemErroTecido, 8.0) / 100)) * (it.grade?.total || 0)), 0)
-          : numOuPadrao(dadosBase.custoTecidoPorPeca, 14.67) * (gradeFinal.total || 1),
+          ? dadosBase.itens.reduce((acc, it) => {
+            const origemEstoque = !!(it && (it.utilizarEstoque === true || it.isVestuarioPronto === true || it.modoOrigemMaterial === 'tecido_estoque' || it.modoOrigemMaterial === 'vestuario_pronto'));
+            if (origemEstoque) return acc;
+            const consumoTot = Number(it.consumoTotalTecido) > 0
+              ? Number(it.consumoTotalTecido)
+              : (numOuPadrao(it.consumoTecido, 0.28) * (1 + (numOuPadrao(it.margemErroTecido, 8.0) / 100)) * (it.grade?.total || 0));
+            return acc + (numOuPadrao(it.custoTecidoKg, 48.50) * consumoTot);
+          }, 0)
+          : ((dadosBase.utilizarEstoque || dadosBase.isVestuarioPronto || dadosBase.modoOrigemMaterial === 'tecido_estoque' || dadosBase.modoOrigemMaterial === 'vestuario_pronto')
+            ? 0
+            : numOuPadrao(dadosBase.custoTecidoPorPeca, 14.67) * (gradeFinal.total || 1)),
         custoCosturaTotal: (dadosBase.itens && dadosBase.itens.length > 0)
           ? dadosBase.itens.reduce((acc, it) => acc + (numOuPadrao(it.custoCostura, 7.50) * (it.grade?.total || 0)), 0)
           : numOuPadrao(dadosBase.custoCostura, 7.50) * (gradeFinal.total || 1),
@@ -15395,6 +16193,9 @@
       });
 
       if (idxExistente >= 0) {
+        if (ehPromocaoOrcamento && dadosBase.id && String(dadosBase.id) !== novoId) {
+          registrarExclusaoDb(dadosBase.id);
+        }
         db.pedidos[idxExistente] = pedidoOficial;
       } else {
         db.pedidos.unshift(pedidoOficial);
@@ -15411,6 +16212,13 @@
                 const totalPecasBaixa = it.grade?.total || 0;
                 if (totalPecasBaixa > 0) {
                   const saldoAnt = Number(itemEst.saldoAtual) || 0;
+                  const consumidoNaBaixa = Math.min(saldoAnt, totalPecasBaixa);
+                  const faltaNaBaixa = Math.max(0, totalPecasBaixa - saldoAnt);
+                  it.estoqueSaldoAnteriorNaBaixa = saldoAnt;
+                  it.estoqueConsumidoNaBaixa = consumidoNaBaixa;
+                  it.estoqueFaltaNaBaixa = faltaNaBaixa;
+                  it.estoqueCustoMedioNaBaixa = Number(itemEst.custoMedioUnitario) || 0;
+
                   itemEst.saldoAtual = Math.max(0, saldoAnt - totalPecasBaixa);
                   itemEst.ultimaModificacaoMs = Date.now();
                   houveBaixaEstoque = true;
@@ -15423,49 +16231,60 @@
                       }
                     });
                   }
-                  if (!Array.isArray(db.historicoEstoque)) db.historicoEstoque = [];
-                  db.historicoEstoque.unshift({
-                    id: `SAI-VEST-${Date.now().toString().slice(-6)}`,
-                    tipo: 'Baixa',
-                    itemId: itemEst.id,
-                    itemCodigo: itemEst.codigo,
-                    itemDescricao: itemEst.descricao,
-                    quantidade: totalPecasBaixa,
-                    grade: it.grade,
-                    unidade: 'un',
-                    custoUnitario: itemEst.custoMedioUnitario,
-                    valorTotal: parseFloat((totalPecasBaixa * (Number(itemEst.custoMedioUnitario) || 0)).toFixed(2)),
-                    motivo: `Atendimento Pedido Oficial #${pedidoOficial.numero} (${clienteNomeFinal})`,
-                    responsavel: 'Expedição / Almoxarifado',
-                    data: new Date().toISOString(),
-                    ultimaModificacaoMs: Date.now()
-                  });
+                  if (consumidoNaBaixa > 0) {
+                    if (!Array.isArray(db.historicoEstoque)) db.historicoEstoque = [];
+                    db.historicoEstoque.unshift({
+                      id: `SAI-VEST-${Date.now().toString().slice(-6)}`,
+                      tipo: 'Baixa',
+                      itemId: itemEst.id,
+                      itemCodigo: itemEst.codigo,
+                      itemDescricao: itemEst.descricao,
+                      quantidade: consumidoNaBaixa,
+                      grade: it.grade,
+                      unidade: 'un',
+                      custoUnitario: itemEst.custoMedioUnitario,
+                      valorTotal: parseFloat((consumidoNaBaixa * (Number(itemEst.custoMedioUnitario) || 0)).toFixed(2)),
+                      motivo: `Atendimento Pedido Oficial #${pedidoOficial.numero} (${clienteNomeFinal})`,
+                      responsavel: 'Expedição / Almoxarifado',
+                      data: new Date().toISOString(),
+                      ultimaModificacaoMs: Date.now()
+                    });
+                  }
                 }
               } else {
                 const consumoUnid = numOuPadrao(it.consumoTecido, 0.28) * (1 + (numOuPadrao(it.margemErroTecido, 8.0) / 100));
-                const consumoTotal = parseFloat((consumoUnid * (it.grade?.total || 0)).toFixed(2));
+                const consumoTotal = parseFloat((Number(it.consumoTotalTecido) > 0 ? Number(it.consumoTotalTecido) : (consumoUnid * (it.grade?.total || 0))).toFixed(2));
                 if (consumoTotal > 0) {
                   const saldoAnt = Number(itemEst.saldoAtual) || 0;
+                  const consumidoNaBaixa = parseFloat(Math.min(saldoAnt, consumoTotal).toFixed(2));
+                  const faltaNaBaixa = parseFloat(Math.max(0, consumoTotal - saldoAnt).toFixed(2));
+                  it.estoqueSaldoAnteriorNaBaixa = saldoAnt;
+                  it.estoqueConsumidoNaBaixa = consumidoNaBaixa;
+                  it.estoqueFaltaNaBaixa = faltaNaBaixa;
+                  it.estoqueCustoMedioNaBaixa = Number(itemEst.custoMedioUnitario) || 0;
+
                   itemEst.saldoAtual = Math.max(0, parseFloat((saldoAnt - consumoTotal).toFixed(2)));
                   itemEst.ultimaModificacaoMs = Date.now();
                   houveBaixaEstoque = true;
 
-                  if (!Array.isArray(db.historicoEstoque)) db.historicoEstoque = [];
-                  db.historicoEstoque.unshift({
-                    id: `SAI-${Date.now().toString().slice(-6)}`,
-                    tipo: 'Baixa',
-                    itemId: itemEst.id,
-                    itemCodigo: itemEst.codigo,
-                    itemDescricao: itemEst.descricao,
-                    quantidade: consumoTotal,
-                    unidade: itemEst.unidade,
-                    custoUnitario: itemEst.custoMedioUnitario,
-                    valorTotal: parseFloat((consumoTotal * (Number(itemEst.custoMedioUnitario) || 0)).toFixed(2)),
-                    motivo: `Corte Pedido Oficial #${pedidoOficial.numero} (${clienteNomeFinal})`,
-                    responsavel: 'Mesa de Corte',
-                    data: new Date().toISOString(),
-                    ultimaModificacaoMs: Date.now()
-                  });
+                  if (consumidoNaBaixa > 0) {
+                    if (!Array.isArray(db.historicoEstoque)) db.historicoEstoque = [];
+                    db.historicoEstoque.unshift({
+                      id: `SAI-${Date.now().toString().slice(-6)}`,
+                      tipo: 'Baixa',
+                      itemId: itemEst.id,
+                      itemCodigo: itemEst.codigo,
+                      itemDescricao: itemEst.descricao,
+                      quantidade: consumidoNaBaixa,
+                      unidade: itemEst.unidade,
+                      custoUnitario: itemEst.custoMedioUnitario,
+                      valorTotal: parseFloat((consumidoNaBaixa * (Number(itemEst.custoMedioUnitario) || 0)).toFixed(2)),
+                      motivo: `Corte Pedido Oficial #${pedidoOficial.numero} (${clienteNomeFinal})`,
+                      responsavel: 'Mesa de Corte',
+                      data: new Date().toISOString(),
+                      ultimaModificacaoMs: Date.now()
+                    });
+                  }
                 }
               }
             }
@@ -15625,6 +16444,7 @@
         }
       });
 
+      sincronizarCustosOperacionaisDosPedidos();
       salvarEstado(true);
       atualizarBadges();
       fecharTodosModais();
@@ -20159,7 +20979,10 @@
     const totalItens = db.estoque.length;
     const patrimonioEstoque = db.estoque.reduce((acc, item) => acc + ((Number(item.saldoAtual) || 0) * (Number(item.custoMedioUnitario) || 0)), 0);
     const itensCriticos = db.estoque.filter(item => (Number(item.saldoAtual) || 0) <= (Number(item.estoqueMinimo) || 0)).length;
-    const totalBaixas = db.historicoEstoque.filter(h => h.tipo === 'Saida').length;
+    const totalBaixas = db.historicoEstoque.filter(h => {
+      const t = String(h?.tipo || '').toLowerCase();
+      return t === 'saida' || t === 'baixa';
+    }).length;
 
     // Filtros aplicados na tabela de saldos
     const itensFiltrados = db.estoque.filter(item => {
@@ -20267,6 +21090,7 @@
       </div>
 
       <!-- CONTEÚDO DINÂMICO CONFORME A SUB-ABA -->
+      <div id="estoqueContainerVisualizacao">
       ${visualizacaoEstoque === 'saldos' ? `
         <div class="table-wrapper">
           <table class="erp-table">
@@ -20366,22 +21190,24 @@
                     <div style="font-size: 12px; margin-top: 4px;">Utilize os botões acima para cadastrar Entradas ou dar Baixas de material da fábrica.</div>
                   </td>
                 </tr>
-              ` : db.historicoEstoque.map(mov => `
+              ` : db.historicoEstoque.map(mov => {
+                const isEntradaMov = String(mov.tipo || '').toLowerCase() === 'entrada';
+                return `
                 <tr>
                   <td class="text-mono" style="font-size: 12px; color: var(--text-gray-600); white-space: nowrap;">
                     ${formatarDataHoraBr(mov.data)}
                   </td>
                   <td>
-                    <span class="status-pill ${mov.tipo === 'Entrada' ? 'status-green' : 'status-red'}" style="font-weight: 800; font-size: 11px;">
-                      ${mov.tipo === 'Entrada' ? '⬆️ ENTRADA' : '⬇️ BAIXA'}
+                    <span class="status-pill ${isEntradaMov ? 'status-green' : 'status-red'}" style="font-weight: 800; font-size: 11px;">
+                      ${isEntradaMov ? '⬆️ ENTRADA' : '⬇️ BAIXA'}
                     </span>
                   </td>
                   <td>
                     <strong>${mov.itemDescricao}</strong>
                     <div style="font-size: 11px; color: var(--text-gray-500); font-family: monospace;">${mov.itemCodigo}</div>
                   </td>
-                  <td class="text-mono" style="font-weight: 800; font-size: 13.5px; color: ${mov.tipo === 'Entrada' ? '#059669' : '#dc2626'};">
-                    ${mov.tipo === 'Entrada' ? '+' : '-'} ${mov.quantidade} ${mov.unidade}
+                  <td class="text-mono" style="font-weight: 800; font-size: 13.5px; color: ${isEntradaMov ? '#059669' : '#dc2626'};">
+                    ${isEntradaMov ? '+' : '-'} ${mov.quantidade} ${mov.unidade}
                   </td>
                   <td class="text-mono" style="font-size: 12px;">
                     ${mov.saldoAnterior} &rarr; <strong>${mov.novoSaldo} ${mov.unidade}</strong>
@@ -20403,11 +21229,12 @@
                     </button>
                   </td>
                 </tr>
-              `).join('')}
+              `; }).join('')}
             </tbody>
           </table>
         </div>
       `}
+      </div>
     `;
 
     // Eventos da Barra de Visualização
@@ -20456,6 +21283,8 @@
         abrirModalBaixaEstoque(id);
       });
     });
+
+    requestAnimationFrame(() => inicializarBarraHorizontalFixaEstoque());
   }
 
   // ==========================================================================
@@ -20746,13 +21575,121 @@
     });
   }
 
+  function escaparHtmlCompra(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function normalizarOrdemCompraExibicao(c) {
+    if (!c) {
+      return {
+        codigo: 'COM-S/N',
+        isMrp: false,
+        pedidoId: '',
+        pedidoNumero: '',
+        fornecedor: 'Fornecedor',
+        itens: 'Insumos de Reposição',
+        categoria: 'Suprimentos',
+        status: 'Pendente',
+        data: ''
+      };
+    }
+
+    const idStr = String(c.id || '');
+    const codigo = (c.codigo && String(c.codigo) !== 'undefined') ? String(c.codigo) : (idStr || 'COM-S/N');
+    const isMrp = c.origem === 'MRP Têxtil' || idStr.startsWith('comp_mrp_') || idStr.startsWith('COM-MRP-') || codigo.startsWith('COM-MRP-');
+
+    let pedidoNumero = (c.pedidoNumero != null && String(c.pedidoNumero) !== 'undefined') ? String(c.pedidoNumero) : '';
+    if (!pedidoNumero && c.descricao) {
+      const m = String(c.descricao).match(/Pedido\s*#([A-Za-z0-9_-]+)/i);
+      if (m) pedidoNumero = m[1];
+    }
+
+    let pedidoId = c.pedidoId || '';
+    if (!pedidoId && pedidoNumero && Array.isArray(db?.pedidos)) {
+      const pedMatch = db.pedidos.find(p => String(p.numero) === String(pedidoNumero));
+      if (pedMatch) pedidoId = pedMatch.id;
+    }
+
+    let itensTexto = (c.itens && String(c.itens).trim() && String(c.itens) !== 'undefined') ? String(c.itens).trim() : '';
+    if (!itensTexto && Array.isArray(c.itensFaltantes) && c.itensFaltantes.length > 0) {
+      itensTexto = c.itensFaltantes
+        .map(f => `${f.nome || 'Insumo'} (${Number(f.falta) || 0} ${String(f.un || 'un').toLowerCase()})`)
+        .join(' • ');
+    }
+    if (!itensTexto && c.descricao && String(c.descricao).trim() && String(c.descricao) !== 'undefined') {
+      itensTexto = String(c.descricao).trim();
+    }
+    if (!itensTexto) itensTexto = 'Insumos de Reposição';
+
+    let categoriaTexto = (c.categoria && String(c.categoria).trim() && String(c.categoria) !== 'undefined') ? String(c.categoria).trim() : '';
+    if (!categoriaTexto) categoriaTexto = isMrp ? 'Matéria-Prima / MRP' : 'Suprimentos';
+
+    const fornecedorTexto = (c.fornecedor && String(c.fornecedor).trim() && String(c.fornecedor) !== 'undefined')
+      ? String(c.fornecedor).trim()
+      : (isMrp ? 'Reposição Automática MRP' : 'Fornecedor Local');
+
+    const statusTexto = (c.status && String(c.status).trim() && String(c.status) !== 'undefined')
+      ? String(c.status).trim()
+      : 'Pendente';
+
+    return {
+      codigo,
+      isMrp,
+      pedidoId,
+      pedidoNumero,
+      fornecedor: fornecedorTexto,
+      itens: itensTexto,
+      categoria: categoriaTexto,
+      status: statusTexto,
+      data: c.data || ''
+    };
+  }
+
+  function normalizarOrdensComprasLegadas() {
+    if (!db || !Array.isArray(db.compras)) return false;
+    let alterou = false;
+    db.compras.forEach(c => {
+      if (!c) return;
+      const norm = normalizarOrdemCompraExibicao(c);
+      if (!c.codigo || c.codigo === 'undefined') { c.codigo = norm.codigo; alterou = true; }
+      if (!c.itens || String(c.itens) === 'undefined') { c.itens = norm.itens; alterou = true; }
+      if (!c.categoria || String(c.categoria) === 'undefined') { c.categoria = norm.categoria; alterou = true; }
+      if (!c.fornecedor || String(c.fornecedor) === 'undefined') { c.fornecedor = norm.fornecedor; alterou = true; }
+      if (!c.status || String(c.status) === 'undefined') { c.status = norm.status; alterou = true; }
+      if (!c.pedidoNumero && norm.pedidoNumero) { c.pedidoNumero = norm.pedidoNumero; alterou = true; }
+      if (!c.pedidoId && norm.pedidoId) { c.pedidoId = norm.pedidoId; alterou = true; }
+    });
+    return alterou;
+  }
+
   // ==========================================================================
   // MODAL: ENTRADA DE INSUMOS NO ESTOQUE (COMPRAS & CUSTO MÉDIO PONDERADO)
   // ==========================================================================
-  function abrirModalEntradaEstoque(itemEstoqueId = null) {
+  function abrirModalEntradaEstoque(itemEstoqueId = null, compraPreselecionadaId = null) {
     if (!modalContainer) return;
 
+    normalizarOrdensComprasLegadas();
     const itemPreselecionado = itemEstoqueId ? db.estoque.find(e => e.id === itemEstoqueId) : null;
+    const ordensPendentes = (db.compras || []).filter(c => {
+      if (!c) return false;
+      const st = String(c.status || 'Pendente').toLowerCase();
+      return st !== 'entregue' && st !== 'cancelado' && st !== 'cancelada';
+    });
+
+    const localizarItemEstoquePorFaltante = (f) => {
+      if (!f || !Array.isArray(db?.estoque)) return null;
+      if (f.estoqueItemId) {
+        const byId = db.estoque.find(e => e.id === f.estoqueItemId);
+        if (byId) return byId;
+      }
+      const nomeLimpo = String(f.nome || '').replace(/\s*\(Peça Pronta\)\s*$/i, '').trim().toLowerCase();
+      if (!nomeLimpo) return null;
+      return db.estoque.find(e => String(e.descricao || e.nome || '').toLowerCase() === nomeLimpo) || null;
+    };
 
     const modalEl = criarModalCamada(`
       <div class="modal-overlay active">
@@ -20765,7 +21702,7 @@
             <button class="modal-close" onclick="window.ERP.fecharModal()">&times;</button>
           </div>
 
-          <div class="modal-body" style="padding: 22px; line-height: 1.5;">
+          <div class="modal-body" style="padding: 22px; line-height: 1.5; max-height: 78vh; overflow-y: auto;">
             ${itemPreselecionado ? `
               <div style="background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px; font-size: 12.5px; color: #166534;">
                 Adicionando estoque diretamente para: <strong>[${itemPreselecionado.codigo}] ${itemPreselecionado.descricao}</strong><br>
@@ -20773,8 +21710,38 @@
               </div>
             ` : ''}
 
+            <!-- Vínculo Opcional com Ordem de Compra Pendente / Parcial -->
+            <div style="background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+                <label class="form-label" for="selOrdemCompraEntrada" style="margin: 0; font-size: 11.5px; color: #1e3a8a; font-weight: 800;">
+                  🧾 Vincular a uma Ordem de Compra Pendente (Opcional)
+                </label>
+                <span style="font-size: 10px; font-weight: 700; color: #1e40af; background: #dbeafe; padding: 2px 7px; border-radius: 4px;">
+                  ${ordensPendentes.length} ordem(ns) em aberto
+                </span>
+              </div>
+              <select id="selOrdemCompraEntrada" class="form-select" style="font-size: 12px; font-weight: 700;">
+                <option value="">-- Sem vínculo (Entrada avulsa de estoque) --</option>
+                ${ordensPendentes.map(c => {
+                  const norm = normalizarOrdemCompraExibicao(c);
+                  const pedTxt = norm.pedidoNumero ? `Pedido #${norm.pedidoNumero}` : 'Compra Avulsa';
+                  const selAttr = compraPreselecionadaId && (c.id === compraPreselecionadaId || c.codigo === compraPreselecionadaId) ? 'selected' : '';
+                  return `<option value="${escaparHtmlCompra(c.id)}" ${selAttr}>[${escaparHtmlCompra(norm.codigo)}] ${escaparHtmlCompra(pedTxt)} — ${escaparHtmlCompra(norm.itens)} (${escaparHtmlCompra(norm.status.toUpperCase())})</option>`;
+                }).join('')}
+              </select>
+
+              <div id="boxItemOrdemCompraEntrada" style="display: none; margin-top: 8px;">
+                <label class="form-label" for="selItemOrdemCompraEntrada" style="font-size: 11px; color: #1e3a8a; margin-bottom: 3px; font-weight: 700;">
+                  Item da Ordem de Compra dando entrada nesta NF:
+                </label>
+                <select id="selItemOrdemCompraEntrada" class="form-select" style="font-size: 12px; font-weight: 700;"></select>
+              </div>
+
+              <div id="boxInfoOrdemCompraEntrada" style="display: none; margin-top: 8px; background: #ffffff; border: 1px solid #bfdbfe; border-radius: 6px; padding: 8px 10px; font-size: 11.5px; color: #1e3a8a;"></div>
+            </div>
+
             <!-- Pesquisa de Insumo no Catálogo Mestre Têxtil -->
-            <div class="form-group" style="margin-bottom: 16px;">
+            <div class="form-group" id="boxCatalogoInsumoEntrada" style="margin-bottom: 16px;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                 <label class="form-label" style="margin: 0;">
                   ${itemPreselecionado ? 'Alterar Insumo / Catálogo Têxtil' : 'Pesquisar Insumo no Catálogo Têxtil Exaustivo'}
@@ -20879,6 +21846,112 @@
       </div>
     `);
 
+    const selOc = document.getElementById('selOrdemCompraEntrada');
+    const boxItemOc = document.getElementById('boxItemOrdemCompraEntrada');
+    const selItemOc = document.getElementById('selItemOrdemCompraEntrada');
+    const boxInfoOc = document.getElementById('boxInfoOrdemCompraEntrada');
+    const selCatalogo = document.getElementById('selInsumoCatalogo');
+    const selCor = document.getElementById('selVarianteCor');
+    let itemVinculadoOc = null;
+    let ocAtiva = null;
+    let faltanteIdxAtivo = -1;
+
+    const atualizarInfoItemOc = () => {
+      itemVinculadoOc = null;
+      faltanteIdxAtivo = -1;
+      if (!ocAtiva) {
+        if (boxInfoOc) boxInfoOc.style.display = 'none';
+        if (selCatalogo) selCatalogo.disabled = false;
+        if (selCor) selCor.disabled = false;
+        return;
+      }
+
+      const norm = normalizarOrdemCompraExibicao(ocAtiva);
+      const listaFaltantes = Array.isArray(ocAtiva.itensFaltantes) ? ocAtiva.itensFaltantes : [];
+      const idxSel = selItemOc && selItemOc.value !== '' ? parseInt(selItemOc.value, 10) : 0;
+      const itemFaltante = listaFaltantes[idxSel] || null;
+      if (itemFaltante) faltanteIdxAtivo = idxSel;
+
+      itemVinculadoOc = itemFaltante ? localizarItemEstoquePorFaltante(itemFaltante) : itemPreselecionado;
+      if (!itemVinculadoOc && norm.pedidoNumero && Array.isArray(db?.pedidos)) {
+        const ped = db.pedidos.find(p => String(p.numero) === String(norm.pedidoNumero) || (norm.pedidoId && p.id === norm.pedidoId));
+        const itPed = ped?.itens?.find(it => it.utilizarEstoque && it.estoqueItemId);
+        if (itPed) itemVinculadoOc = db.estoque.find(e => e.id === itPed.estoqueItemId) || null;
+      }
+
+      if (selCatalogo) selCatalogo.disabled = !!itemVinculadoOc;
+      if (selCor) selCor.disabled = !!itemVinculadoOc;
+
+      const faltaRestante = itemFaltante
+        ? Math.max(0.01, parseFloat(((Number(itemFaltante.falta) || 0) - (Number(itemFaltante.qtdRecebida) || 0)).toFixed(2)))
+        : 0;
+      const un = itemVinculadoOc?.unidade || String(itemFaltante?.un || 'un').toLowerCase();
+
+      const inpQtd = document.getElementById('entQuantidade');
+      if (inpQtd && faltaRestante > 0) inpQtd.value = faltaRestante;
+
+      const precoSug = Number(itemVinculadoOc?.custoMedioUnitario || itemFaltante?.custoUnitario || 0);
+      const inpPreco = document.getElementById('entPrecoPago');
+      if (inpPreco && precoSug > 0) inpPreco.value = precoSug;
+
+      const inpForn = document.getElementById('entFornecedor');
+      if (inpForn) {
+        if (norm.fornecedor && norm.fornecedor !== 'Reposição Automática MRP') {
+          inpForn.value = norm.fornecedor;
+        } else if (itemVinculadoOc?.fornecedorUltimo) {
+          inpForn.value = itemVinculadoOc.fornecedorUltimo;
+        }
+      }
+
+      const inpMin = document.getElementById('entEstoqueMinimo');
+      if (inpMin && itemVinculadoOc?.estoqueMinimo) {
+        inpMin.value = itemVinculadoOc.estoqueMinimo;
+      }
+
+      if (boxInfoOc) {
+        const saldoTxt = itemVinculadoOc ? `${itemVinculadoOc.saldoAtual} ${itemVinculadoOc.unidade}` : 'Novo item / sem vínculo direto';
+        const faltaTxt = faltaRestante > 0 ? `${faltaRestante} ${un}` : 'Conforme ordem';
+        boxInfoOc.innerHTML = `
+          <div><strong>Ordem #${escaparHtmlCompra(norm.codigo)}</strong>${norm.pedidoNumero ? ` • Pedido vinculado: <strong>#${escaparHtmlCompra(norm.pedidoNumero)}</strong>` : ''}</div>
+          <div>Insumo alvo no estoque: <strong>${escaparHtmlCompra(itemVinculadoOc ? itemVinculadoOc.descricao : (itemFaltante?.nome || norm.itens))}</strong> (Saldo atual: <strong>${escaparHtmlCompra(saldoTxt)}</strong>)</div>
+          <div>Falta pendente na ordem: <strong style="color: #b91c1c;">${escaparHtmlCompra(faltaTxt)}</strong> — compras acima da falta abatem o déficit e o restante fica como saldo positivo no estoque.</div>
+        `;
+        boxInfoOc.style.display = 'block';
+      }
+    };
+
+    const aoSelecionarOrdemCompra = () => {
+      const ocId = selOc?.value || '';
+      ocAtiva = ocId ? (db.compras || []).find(c => c.id === ocId || c.codigo === ocId) : null;
+      if (!ocAtiva) {
+        if (boxItemOc) boxItemOc.style.display = 'none';
+        atualizarInfoItemOc();
+        return;
+      }
+      const lista = Array.isArray(ocAtiva.itensFaltantes) ? ocAtiva.itensFaltantes : [];
+      const pendentesIndices = lista
+        .map((f, i) => ({ f, i }))
+        .filter(({ f }) => (Number(f.qtdRecebida) || 0) + 0.001 < (Number(f.falta) || 0));
+
+      if (boxItemOc && selItemOc && lista.length > 0) {
+        const opcoes = (pendentesIndices.length > 0 ? pendentesIndices : lista.map((f, i) => ({ f, i })));
+        selItemOc.innerHTML = opcoes.map(({ f, i }) => {
+          const rest = Math.max(0, parseFloat(((Number(f.falta) || 0) - (Number(f.qtdRecebida) || 0)).toFixed(2)));
+          return `<option value="${i}">${escaparHtmlCompra(f.nome)} — Falta restante: ${rest} ${escaparHtmlCompra(String(f.un || 'un').toLowerCase())}</option>`;
+        }).join('');
+        boxItemOc.style.display = lista.length > 1 ? 'block' : 'none';
+      } else if (boxItemOc) {
+        boxItemOc.style.display = 'none';
+      }
+      atualizarInfoItemOc();
+    };
+
+    selOc?.addEventListener('change', aoSelecionarOrdemCompra);
+    selItemOc?.addEventListener('change', atualizarInfoItemOc);
+    if (compraPreselecionadaId && selOc && selOc.value) {
+      aoSelecionarOrdemCompra();
+    }
+
     // Eventos de troca de modo de lote
     const radioMesclar = document.getElementById('radioLoteMesclar');
     const radioSeparar = document.getElementById('radioLoteSeparar');
@@ -20894,7 +21967,7 @@
     document.getElementById('btnSalvarEntradaEstoque')?.addEventListener('click', () => {
       const isLoteSeparado = document.getElementById('radioLoteSeparar')?.checked === true;
       const codigoLote = (document.getElementById('entCodigoLote')?.value || 'LOTE-1').trim().toUpperCase();
-      let itemExistente = itemPreselecionado;
+      let itemExistente = itemVinculadoOc || itemPreselecionado;
       let descItem = '';
       let unidadeInsumo = 'kg';
       let categoriaInsumo = 'Malhas e Tecidos';
@@ -20913,10 +21986,26 @@
         return;
       }
 
-      if (itemPreselecionado) {
+      const listaFaltOc = (ocAtiva && Array.isArray(ocAtiva.itensFaltantes)) ? ocAtiva.itensFaltantes : [];
+      const itemFaltanteAlvo = (faltanteIdxAtivo >= 0 && listaFaltOc[faltanteIdxAtivo]) ? listaFaltOc[faltanteIdxAtivo] : null;
+      const normOc = ocAtiva ? normalizarOrdemCompraExibicao(ocAtiva) : null;
+      const pedVinculado = (normOc && normOc.pedidoNumero && Array.isArray(db?.pedidos))
+        ? db.pedidos.find(p => String(p.numero) === String(normOc.pedidoNumero) || (normOc.pedidoId && p.id === normOc.pedidoId))
+        : null;
+
+      if (itemVinculadoOc) {
+        descItem = itemVinculadoOc.descricao;
+        unidadeInsumo = itemVinculadoOc.unidade || String(itemFaltanteAlvo?.un || 'kg').toLowerCase();
+        categoriaInsumo = itemVinculadoOc.categoria || 'Malhas e Tecidos';
+      } else if (itemPreselecionado) {
         descItem = itemPreselecionado.descricao;
         unidadeInsumo = itemPreselecionado.unidade;
         categoriaInsumo = itemPreselecionado.categoria;
+      } else if (itemFaltanteAlvo) {
+        descItem = String(itemFaltanteAlvo.nome || '').replace(/\s*\(Peça Pronta\)\s*$/i, '').trim() || `${insumoMestre.nome} (${cor})`;
+        unidadeInsumo = String(itemFaltanteAlvo.un || insumoMestre.unidade || 'kg').toLowerCase();
+        categoriaInsumo = itemFaltanteAlvo.tipo === 'Vestuário Pronto' ? 'Vestuário Pronto' : insumoMestre.categoria;
+        itemExistente = db.estoque.find(e => e.descricao.toLowerCase() === descItem.toLowerCase());
       } else {
         descItem = `${insumoMestre.nome} (${cor})`;
         unidadeInsumo = insumoMestre.unidade;
@@ -20924,18 +22013,64 @@
         itemExistente = db.estoque.find(e => e.descricao.toLowerCase() === descItem.toLowerCase());
       }
 
-      let saldoAntigo = 0;
-      let custoAntigo = precoPago;
+      // Cálculo de abatimento de saldo negativo / falta pendente de pedido e sobra positiva
+      let qtdFaltaPendente = 0;
+      if (ocAtiva) {
+        if (itemFaltanteAlvo) {
+          qtdFaltaPendente = Math.max(0, parseFloat(((Number(itemFaltanteAlvo.falta) || 0) - (Number(itemFaltanteAlvo.qtdRecebida) || 0)).toFixed(2)));
+        } else if (pedVinculado && Array.isArray(pedVinculado.itens)) {
+          qtdFaltaPendente = parseFloat(pedVinculado.itens.reduce((acc, it) => acc + (Number(it.estoqueFaltaNaBaixa) || 0), 0).toFixed(2));
+        }
+      }
+
+      let saldoAntigo = itemExistente ? (Number(itemExistente.saldoAtual) || 0) : 0;
+      let custoAntigo = itemExistente ? (Number(itemExistente.custoMedioUnitario) || precoPago) : precoPago;
+
+      const deficitNoSaldo = saldoAntigo < 0 ? Math.abs(saldoAntigo) : 0;
+      const necessidadeAbatimento = Math.max(deficitNoSaldo, qtdFaltaPendente);
+      const pedidoJaBaixouEstoque = !pedVinculado || !!pedVinculado.estoqueJaDeduzido;
+      const qtdParaFaltaPedido = parseFloat(Math.min(qtdEntrada, necessidadeAbatimento).toFixed(2));
+      const sobraParaEstoque = parseFloat(Math.max(0, qtdEntrada - qtdParaFaltaPedido).toFixed(2));
+
+      let saldoFinalCalculado = 0;
+      if (saldoAntigo < 0 && qtdEntrada < deficitNoSaldo) {
+        saldoFinalCalculado = parseFloat((saldoAntigo + qtdEntrada).toFixed(2));
+      } else if (!pedidoJaBaixouEstoque && saldoAntigo > 0) {
+        // Pedido ainda não realizou baixa automática: soma toda a entrada ao saldo atual para cobrir a futura baixa
+        saldoFinalCalculado = parseFloat((saldoAntigo + qtdEntrada).toFixed(2));
+      } else {
+        saldoFinalCalculado = parseFloat((Math.max(0, saldoAntigo) + sobraParaEstoque).toFixed(2));
+      }
+
+      // Custo médio ponderado protegido contra saldo negativo
+      const saldoPositivoBase = Math.max(0, saldoAntigo);
+      const qtdPositivaEntrando = (!pedidoJaBaixouEstoque && saldoAntigo > 0) ? qtdEntrada : sobraParaEstoque;
+      let novoCustoMedioCalculado = precoPago;
+      if (saldoPositivoBase > 0 && qtdPositivaEntrando > 0) {
+        novoCustoMedioCalculado = ((saldoPositivoBase * custoAntigo) + (qtdPositivaEntrando * precoPago)) / (saldoPositivoBase + qtdPositivaEntrando);
+      } else if (qtdPositivaEntrando <= 0 && saldoPositivoBase <= 0) {
+        novoCustoMedioCalculado = precoPago;
+      } else if (qtdPositivaEntrando <= 0 && saldoPositivoBase > 0) {
+        novoCustoMedioCalculado = custoAntigo;
+      }
 
       if (isLoteSeparado) {
-        // MODO LOTE SEPARADO: Cria ou atualiza o item isolado deste lote específico
+        // MODO LOTE SEPARADO: Abate eventual déficit/falta no item vinculado e cria/atualiza o lote isolado com a sobra (ou total se avulsa)
+        const qtdParaNovoLote = ocAtiva && qtdParaFaltaPedido > 0 ? sobraParaEstoque : qtdEntrada;
+        if (ocAtiva && itemExistente && qtdParaFaltaPedido > 0) {
+          itemExistente.saldoAtual = saldoAntigo < 0
+            ? parseFloat(Math.min(0, saldoAntigo + qtdParaFaltaPedido).toFixed(2))
+            : Number(itemExistente.saldoAtual || 0);
+          itemExistente.fornecedorUltimo = fornecedor;
+          itemExistente.ultimaModificacaoMs = Date.now();
+        }
         const descComLote = `${descItem} [Lote: ${codigoLote}]`;
         let itemLoteExistente = db.estoque.find(e => e.descricao === descComLote || (e.lote === codigoLote && e.categoria === categoriaInsumo));
 
         if (itemLoteExistente) {
           saldoAntigo = Number(itemLoteExistente.saldoAtual) || 0;
           custoAntigo = Number(itemLoteExistente.custoMedioUnitario) || precoPago;
-          itemLoteExistente.saldoAtual = parseFloat((saldoAntigo + qtdEntrada).toFixed(2));
+          itemLoteExistente.saldoAtual = parseFloat((Math.max(0, saldoAntigo) + qtdParaNovoLote).toFixed(2));
           itemLoteExistente.custoMedioUnitario = parseFloat(precoPago.toFixed(2));
           itemLoteExistente.fornecedorUltimo = fornecedor;
           itemLoteExistente.ultimaModificacaoMs = Date.now();
@@ -20948,7 +22083,7 @@
             lote: codigoLote,
             categoria: categoriaInsumo,
             unidade: unidadeInsumo,
-            saldoAtual: parseFloat(qtdEntrada.toFixed(2)),
+            saldoAtual: parseFloat(qtdParaNovoLote.toFixed(2)),
             estoqueMinimo: estoqueMin,
             custoMedioUnitario: parseFloat(precoPago.toFixed(2)),
             fornecedorUltimo: fornecedor,
@@ -20958,15 +22093,10 @@
           db.estoque.unshift(itemExistente);
         }
       } else {
-        // MODO MESCLAGEM: Recalcula Custo Médio Ponderado no item comum
-        saldoAntigo = itemExistente ? (Number(itemExistente.saldoAtual) || 0) : 0;
-        custoAntigo = itemExistente ? (Number(itemExistente.custoMedioUnitario) || precoPago) : precoPago;
-        const novoSaldo = saldoAntigo + qtdEntrada;
-        const novoCustoMedio = ((saldoAntigo * custoAntigo) + (qtdEntrada * precoPago)) / (novoSaldo || 1);
-
+        // MODO MESCLAGEM: Atualiza item existente com abatimento de falta/negativo + custo médio ponderado
         if (itemExistente) {
-          itemExistente.saldoAtual = parseFloat(novoSaldo.toFixed(2));
-          itemExistente.custoMedioUnitario = parseFloat(novoCustoMedio.toFixed(2));
+          itemExistente.saldoAtual = saldoFinalCalculado;
+          itemExistente.custoMedioUnitario = parseFloat(novoCustoMedioCalculado.toFixed(2));
           itemExistente.fornecedorUltimo = fornecedor;
           itemExistente.ultimaModificacaoMs = Date.now();
         } else {
@@ -20976,7 +22106,7 @@
             descricao: descItem,
             categoria: categoriaInsumo,
             unidade: unidadeInsumo,
-            saldoAtual: parseFloat(qtdEntrada.toFixed(2)),
+            saldoAtual: saldoFinalCalculado,
             estoqueMinimo: estoqueMin,
             custoMedioUnitario: parseFloat(precoPago.toFixed(2)),
             fornecedorUltimo: fornecedor,
@@ -20986,15 +22116,34 @@
         }
       }
 
-      // Registra no histórico de movimentações (Rastreabilidade Industrial)
+      // Abate a falta registrada nos itens do pedido vinculado (para refletir no MRP)
+      if (pedVinculado && Array.isArray(pedVinculado.itens) && qtdParaFaltaPedido > 0) {
+        let restanteAbater = qtdParaFaltaPedido;
+        pedVinculado.itens.forEach(itPed => {
+          if (restanteAbater <= 0) return;
+          const faltaItemPed = Number(itPed.estoqueFaltaNaBaixa) || 0;
+          const correspondeItem = !itemVinculadoOc || !itPed.estoqueItemId || itPed.estoqueItemId === itemVinculadoOc.id;
+          if (correspondeItem && faltaItemPed > 0) {
+            const abatido = parseFloat(Math.min(faltaItemPed, restanteAbater).toFixed(2));
+            itPed.estoqueFaltaNaBaixa = parseFloat(Math.max(0, faltaItemPed - abatido).toFixed(2));
+            restanteAbater = parseFloat((restanteAbater - abatido).toFixed(2));
+          }
+        });
+        pedVinculado.ultimaModificacaoMs = Date.now();
+      }
+
+      // Registra no histórico de movimentações (Rastreabilidade Industrial + Etapa 3)
       if (!Array.isArray(db.historicoEstoque)) db.historicoEstoque = [];
       const valorTotalCompra = parseFloat((qtdEntrada * precoPago).toFixed(2));
+      const valorProporcionalFaltaPedido = parseFloat((qtdParaFaltaPedido * precoPago).toFixed(2));
+      const hojeIso = new Date().toISOString().split('T')[0];
+      const movId = `ENT-${Date.now().toString().slice(-6)}`;
       const userLogado = (window.ERP_CLOUD && typeof window.ERP_CLOUD.obterUsuarioLogado === 'function')
         ? window.ERP_CLOUD.obterUsuarioLogado()
         : null;
 
       db.historicoEstoque.unshift({
-        id: `ENT-${Date.now().toString().slice(-6)}`,
+        id: movId,
         tipo: 'Entrada',
         itemId: itemExistente.id,
         itemCodigo: itemExistente.codigo,
@@ -21002,43 +22151,115 @@
         quantidade: qtdEntrada,
         unidade: itemExistente.unidade,
         custoUnitario: precoPago,
+        precoUnitarioPago: precoPago,
         valorTotal: valorTotalCompra,
+        valorProporcionalFaltaPedido,
+        quantidadeDestinadaFaltaPedido: qtdParaFaltaPedido,
+        quantidadeSobraEstoque: sobraParaEstoque,
         saldoAnterior: saldoAntigo,
         novoSaldo: itemExistente.saldoAtual,
-        motivo: `Compra / Entrada de Insumo (NF ${nfe})`,
+        ordemCompraId: ocAtiva ? ocAtiva.id : null,
+        ordemCompraCodigo: normOc ? normOc.codigo : null,
+        pedidoId: pedVinculado?.id || normOc?.pedidoId || null,
+        pedidoNumero: pedVinculado?.numero || normOc?.pedidoNumero || null,
+        motivo: ocAtiva
+          ? `Entrada Ordem de Compra #${normOc.codigo} (NF ${nfe})`
+          : `Compra / Entrada de Insumo (NF ${nfe})`,
         fornecedor: fornecedor,
         responsavel: userLogado?.user_metadata?.full_name || 'Almoxarifado',
-        observacoes: `Fornecedor: ${fornecedor} | NF: ${nfe}`,
+        observacoes: ocAtiva
+          ? `OC #${normOc.codigo} | Abatido falta: ${qtdParaFaltaPedido} ${itemExistente.unidade} | Sobra estoque: ${sobraParaEstoque} ${itemExistente.unidade} | NF: ${nfe}`
+          : `Fornecedor: ${fornecedor} | NF: ${nfe}`,
         data: new Date().toISOString(),
         ultimaModificacaoMs: Date.now()
       });
 
       // Sincroniza em compras e financeiro com ID vinculado (PREVENÇÃO TOTAL DE DUPLICIDADE)
       if (!Array.isArray(db.compras)) db.compras = [];
-      const idCompra = `COM-${Date.now().toString().slice(-6)}`;
-      db.compras.unshift({
-        id: idCompra,
-        data: new Date().toISOString().split('T')[0],
-        fornecedor: fornecedor,
-        categoria: categoriaInsumo,
-        itens: `${qtdEntrada} ${itemExistente.unidade} de ${itemExistente.descricao} (NF ${nfe})`,
-        valorTotal: valorTotalCompra,
-        status: "Entregue",
-        previsaoChegada: new Date().toISOString().split('T')[0],
-        lancadoEstoque: true,
-        lote: isLoteSeparado ? codigoLote : null,
-        nfe: nfe,
-        ultimaModificacaoMs: Date.now()
-      });
+      let idCompraVinculada = '';
+
+      if (ocAtiva) {
+        idCompraVinculada = ocAtiva.id;
+        if (itemFaltanteAlvo) {
+          itemFaltanteAlvo.qtdRecebida = parseFloat(((Number(itemFaltanteAlvo.qtdRecebida) || 0) + qtdEntrada).toFixed(2));
+          itemFaltanteAlvo.qtdDestinadaFalta = parseFloat(((Number(itemFaltanteAlvo.qtdDestinadaFalta) || 0) + qtdParaFaltaPedido).toFixed(2));
+          itemFaltanteAlvo.precoUnitarioPago = precoPago;
+          itemFaltanteAlvo.statusItem = (itemFaltanteAlvo.qtdRecebida + 0.001 >= (Number(itemFaltanteAlvo.falta) || 0)) ? 'Entregue' : 'Parcial';
+        }
+
+        if (!Array.isArray(ocAtiva.recebimentos)) ocAtiva.recebimentos = [];
+        ocAtiva.recebimentos.push({
+          id: movId,
+          data: hojeIso,
+          dataIso: new Date().toISOString(),
+          fornecedor,
+          nfe,
+          estoqueItemId: itemExistente.id,
+          estoqueItemDesc: itemExistente.descricao,
+          unidade: itemExistente.unidade,
+          quantidadeComprada: qtdEntrada,
+          quantidadeDestinadaFaltaPedido: qtdParaFaltaPedido,
+          quantidadeSobraEstoque: sobraParaEstoque,
+          precoUnitarioPago: precoPago,
+          valorTotalPago: valorTotalCompra,
+          valorProporcionalFaltaPedido,
+          pedidoId: pedVinculado?.id || normOc?.pedidoId || null,
+          pedidoNumero: pedVinculado?.numero || normOc?.pedidoNumero || null
+        });
+
+        const todosItensEntregues = listaFaltOc.length > 0
+          ? listaFaltOc.every(f => (Number(f.qtdRecebida) || 0) + 0.001 >= (Number(f.falta) || 0))
+          : true;
+
+        ocAtiva.status = todosItensEntregues ? 'Entregue' : 'Parcial';
+        ocAtiva.fornecedor = fornecedor;
+        ocAtiva.nfe = nfe;
+        ocAtiva.lancadoEstoque = true;
+        ocAtiva.dataRecebimento = hojeIso;
+        ocAtiva.valorTotal = parseFloat(((Number(ocAtiva.valorTotal) || 0) + valorTotalCompra).toFixed(2));
+        ocAtiva.itens = normOc.itens;
+        ocAtiva.categoria = normOc.categoria;
+        ocAtiva.ultimaEntradaMovId = movId;
+
+        const somaDestinadaFalta = ocAtiva.recebimentos.reduce((acc, r) => acc + (Number(r.quantidadeDestinadaFaltaPedido) || 0), 0);
+        const somaValorFalta = ocAtiva.recebimentos.reduce((acc, r) => acc + (Number(r.valorProporcionalFaltaPedido) || 0), 0);
+        const somaQtdTotalRec = ocAtiva.recebimentos.reduce((acc, r) => acc + (Number(r.quantidadeComprada) || 0), 0);
+        const somaValorTotalRec = ocAtiva.recebimentos.reduce((acc, r) => acc + (Number(r.valorTotalPago) || 0), 0);
+        ocAtiva.quantidadeDestinadaFaltaPedido = parseFloat(somaDestinadaFalta.toFixed(2));
+        ocAtiva.valorProporcionalFaltaPedido = parseFloat(somaValorFalta.toFixed(2));
+        ocAtiva.precoUnitarioPago = somaQtdTotalRec > 0 ? parseFloat((somaValorTotalRec / somaQtdTotalRec).toFixed(4)) : precoPago;
+        ocAtiva.ultimaModificacaoMs = Date.now();
+      } else {
+        idCompraVinculada = `COM-${Date.now().toString().slice(-6)}`;
+        db.compras.unshift({
+          id: idCompraVinculada,
+          codigo: idCompraVinculada,
+          data: hojeIso,
+          fornecedor: fornecedor,
+          categoria: categoriaInsumo,
+          itens: `${qtdEntrada} ${itemExistente.unidade} de ${itemExistente.descricao} (NF ${nfe})`,
+          valorTotal: valorTotalCompra,
+          precoUnitarioPago: precoPago,
+          status: "Entregue",
+          previsaoChegada: hojeIso,
+          lancadoEstoque: true,
+          lote: isLoteSeparado ? codigoLote : null,
+          nfe: nfe,
+          ultimaModificacaoMs: Date.now()
+        });
+      }
 
       // Lança a quitação financeira no caixa VINCULADA À COMPRA (impede soma duplicada em centros de custo)
       if (!Array.isArray(db.lancamentosFinanceiros)) db.lancamentosFinanceiros = [];
       db.lancamentosFinanceiros.unshift({
-        id: `LAN-COM-${idCompra}`,
-        compraId: idCompra,
-        data: new Date().toISOString().split('T')[0],
+        id: `LAN-COM-${idCompraVinculada}-${Date.now().toString().slice(-4)}`,
+        compraId: idCompraVinculada,
+        estoqueMovId: movId,
+        data: hojeIso,
         tipo: "Saida",
-        descricao: `Compra de Insumos: ${itemExistente.descricao} (NF ${nfe})`,
+        descricao: ocAtiva
+          ? `Compra de Insumos (OC #${normOc.codigo}): ${itemExistente.descricao} (NF ${nfe})`
+          : `Compra de Insumos: ${itemExistente.descricao} (NF ${nfe})`,
         cliente: fornecedor,
         valor: valorTotalCompra,
         formaPagamento: "Boleto 30dd",
@@ -21049,9 +22270,17 @@
 
       salvarEstado(true);
       fecharModal(modalEl);
-      renderizarEstoque();
+      if (abaAtiva === 'compras') {
+        renderizarCompras();
+      } else {
+        renderizarEstoque();
+      }
 
-      mostrarToast(`Entrada de ${qtdEntrada} ${itemExistente.unidade} confirmada! Custo médio recalculado e registrado no Histórico.`, 'green');
+      if (ocAtiva) {
+        mostrarToast(`Entrada de ${qtdEntrada} ${itemExistente.unidade} vinculada à OC #${normOc.codigo} (${ocAtiva.status})! Falta abatida: ${qtdParaFaltaPedido} | Sobra em estoque: ${sobraParaEstoque}.`, 'green');
+      } else {
+        mostrarToast(`Entrada de ${qtdEntrada} ${itemExistente.unidade} confirmada! Custo médio recalculado e registrado no Histórico.`, 'green');
+      }
     });
   }
 
@@ -21082,13 +22311,14 @@
     const itemEst = (db.estoque || []).find(e => e.id === mov.itemId || e.codigo === mov.itemCodigo || e.descricao === mov.itemDescricao);
     if (itemEst) {
       const saldoAtual = Number(itemEst.saldoAtual) || 0;
-      if (tipo === 'Entrada') {
+      const tipoNorm = String(tipo || '').toLowerCase();
+      if (tipoNorm === 'entrada') {
         // Se era Entrada, retira o saldo que entrou por engano
-        itemEst.saldoAtual = Math.max(0, parseFloat((saldoAtual - qtd).toFixed(2)));
+        itemEst.saldoAtual = Math.max(0, parseFloat((saldoAtual - qtd).toFixed(3)));
         itemEst.ultimaModificacaoMs = Date.now();
-      } else if (tipo === 'Baixa' || tipo === 'Saida') {
-        // Se era Baixa, devolve o saldo que foi baixado por engano
-        itemEst.saldoAtual = parseFloat((saldoAtual + qtd).toFixed(2));
+      } else if (tipoNorm === 'baixa' || tipoNorm === 'saida') {
+        // Se era Baixa/Saída, devolve o saldo que foi baixado por engano
+        itemEst.saldoAtual = parseFloat((saldoAtual + qtd).toFixed(3));
         itemEst.ultimaModificacaoMs = Date.now();
       }
     }
@@ -22681,57 +23911,67 @@
       }
 
       // 2. CUSTO DE TECIDOS & MATÉRIA-PRIMA
-      const usouEstoqueFisico = (p.itens && Array.isArray(p.itens) && p.itens.some(it => it.utilizarEstoque)) || p.utilizarEstoque;
+      // REGRA FINANCEIRA (Etapa 1): Apenas pedidos/itens com origem "Sob Demanda (Corte & Costura)" lançam custo de tecido pelo pedido.
+      // Itens com origem "Tecido do Estoque" ou "Peça Pronta do Estoque" NÃO lançam custo de tecido pelo pedido.
+      const isItemOrigemEstoque = (it) => !!(
+        it && (
+          it.utilizarEstoque === true ||
+          it.isVestuarioPronto === true ||
+          it.modoOrigemMaterial === 'tecido_estoque' ||
+          it.modoOrigemMaterial === 'vestuario_pronto'
+        )
+      );
       const idTecido = `DESP-OP-${num}-TECIDO`;
 
-      if (usouEstoqueFisico) {
-        // REGRA DE OURO FINANCEIRA: Matéria-prima retirada do estoque físico já foi paga na entrada do estoque!
-        // Não gera nova conta a pagar para fornecedor e remove qualquer despesa pendente gerada anteriormente.
-        db.despesasFixas = db.despesasFixas.filter(d => d.id !== idTecido);
+      let custoTecidoTotal = 0;
+      if (p.itens && Array.isArray(p.itens) && p.itens.length > 0) {
+        custoTecidoTotal = p.itens.reduce((acc, it) => {
+          if (isItemOrigemEstoque(it)) return acc;
+          const precoKg = numOuPadrao(it.custoTecidoKg, 48.50);
+          const consumoTotalItem = (Number(it.consumoTotalTecido) > 0)
+            ? Number(it.consumoTotalTecido)
+            : (numOuPadrao(it.consumoTecido, 0.28) * (1 + (numOuPadrao(it.margemErroTecido, 8.0) / 100)) * (it.grade?.total || 0));
+          return acc + (precoKg * consumoTotalItem);
+        }, 0);
       } else {
-        // Compra sob demanda para este pedido: gera conta a pagar no Contas a Pagar
-        let custoTecidoTotal = 0;
-        if (p.itens && Array.isArray(p.itens) && p.itens.length > 0) {
-          custoTecidoTotal = p.itens.reduce((acc, it) => {
-            const precoKg = numOuPadrao(it.custoTecidoKg, 48.50);
-            const consumo = numOuPadrao(it.consumoTecido, 0.28);
-            const margem = 1 + (numOuPadrao(it.margemErroTecido, 8.0) / 100);
-            return acc + (precoKg * consumo * margem * (it.grade?.total || 0));
-          }, 0);
-        } else {
-          custoTecidoTotal = numOuPadrao(p.custoTecidoPorPeca, 14.67) * (p.grade?.total || 1);
-        }
+        const pedidoLegadoEstoque = !!(
+          p.utilizarEstoque === true ||
+          p.isVestuarioPronto === true ||
+          p.modoOrigemMaterial === 'tecido_estoque' ||
+          p.modoOrigemMaterial === 'vestuario_pronto'
+        );
+        custoTecidoTotal = pedidoLegadoEstoque ? 0 : (numOuPadrao(p.custoTecidoPorPeca, 14.67) * (p.grade?.total || 1));
+      }
 
-        if (custoTecidoTotal > 0) {
-          const despExistente = db.despesasFixas.find(d => d.id === idTecido);
-          if (!despExistente) {
-            db.despesasFixas.push({
-              id: idTecido,
-              pedidoNumero: p.numero,
-              pedidoId: p.id,
-              origemAutomatica: true,
-              origem: `Custo de Produção (Pedido #${p.numero})`,
-              tipoCusto: 'Operacional',
-              descricao: `Tecidos & Malhas • Pedido #${p.numero} (${cliNome})`,
-              categoria: 'Tecidos & Matéria-Prima',
-              centroCusto: 'CC-06',
-              fornecedorFavorecido: 'Fornecedor Têxtil / Malharia',
-              valor: parseFloat(custoTecidoTotal.toFixed(2)),
-              valorMensal: parseFloat(custoTecidoTotal.toFixed(2)),
-              dataVencimento: dataVenc,
-              recorrencia: 'Por Pedido',
-              formaPagamentoPrevista: 'Boleto Bancário',
-              status: 'Pendente'
-            });
-          } else if (despExistente.status !== 'Pago') {
-            despExistente.valor = parseFloat(custoTecidoTotal.toFixed(2));
-            despExistente.valorMensal = parseFloat(custoTecidoTotal.toFixed(2));
-            despExistente.dataVencimento = dataVenc;
-            despExistente.centroCusto = 'CC-06';
-          }
-        } else {
-          db.despesasFixas = db.despesasFixas.filter(d => !(d.id === idTecido && d.status !== 'Pago'));
+      if (custoTecidoTotal > 0) {
+        const despExistente = db.despesasFixas.find(d => d.id === idTecido);
+        if (!despExistente) {
+          db.despesasFixas.push({
+            id: idTecido,
+            pedidoNumero: p.numero,
+            pedidoId: p.id,
+            origemAutomatica: true,
+            origem: `Custo de Produção (Pedido #${p.numero})`,
+            tipoCusto: 'Operacional',
+            descricao: `Tecidos & Malhas • Pedido #${p.numero} (${cliNome})`,
+            categoria: 'Tecidos & Matéria-Prima',
+            centroCusto: 'CC-06',
+            fornecedorFavorecido: 'Fornecedor Têxtil / Malharia',
+            valor: parseFloat(custoTecidoTotal.toFixed(2)),
+            valorMensal: parseFloat(custoTecidoTotal.toFixed(2)),
+            dataVencimento: dataVenc,
+            recorrencia: 'Por Pedido',
+            formaPagamentoPrevista: 'Boleto Bancário',
+            status: 'Pendente'
+          });
+        } else if (despExistente.status !== 'Pago') {
+          despExistente.valor = parseFloat(custoTecidoTotal.toFixed(2));
+          despExistente.valorMensal = parseFloat(custoTecidoTotal.toFixed(2));
+          despExistente.dataVencimento = dataVenc;
+          despExistente.centroCusto = 'CC-06';
         }
+      } else {
+        db.despesasFixas = db.despesasFixas.filter(d => !(d.id === idTecido && d.status !== 'Pago'));
       }
 
       // 3. CUSTO DE AVIAMENTOS & SUPRIMENTOS
@@ -23712,294 +24952,757 @@
       `;
     } else if (subAbaFinanceiro === 'previsto_realizado') {
       // -------------------------------------------------------------
-      // SUB-ABA 2: PREVISTO X REALIZADO
+      // SUB-ABA 2: PREVISTO X REALIZADO (CONSOLIDADO & POR PEDIDO)
       // -------------------------------------------------------------
       const mesRef = mesFiltroPrevistoRealizado || hojeIso.substring(0, 7);
 
-      // Pedidos previstos no mês
-      const pedidosMes = pedidosOficiais.filter(p => {
-        const dEnt = p.dataPrevisaoEntrega || p.dataVencimentoSaldo || p.dataCriacao || '';
-        return dEnt.startsWith(mesRef);
+      function normalizarAnoMesPrevReal(dataStr) {
+        if (!dataStr) return '';
+        const s = String(dataStr).trim();
+        if (/^\d{4}-\d{2}/.test(s)) return s.substring(0, 7);
+        if (/^\d{2}\/\d{2}\/\d{4}/.test(s)) return `${s.substring(6, 10)}-${s.substring(3, 5)}`;
+        return '';
+      }
+
+      function formatarVariacaoCustoPrevReal(val) {
+        const v = Number(val) || 0;
+        if (Math.abs(v) < 0.01) return 'R$ 0,00';
+        return `${v > 0 ? '+' : '-'}${formatarMoeda(Math.abs(v))}`;
+      }
+
+      // Pedidos oficiais pertencentes ao mês selecionado (independente do filtro global de data)
+      const pedidosMes = (db.pedidos || [])
+        .filter(p => p && p.status !== 'Cancelado' && p.tipoRegistro !== 'Orcamento')
+        .filter(p => {
+          const dRef = p.dataPrevisaoEntrega || p.dataVencimentoSaldo || p.dataCriacao || p.dataEntrada || p.fechamentoReal?.dataFechamento || '';
+          return normalizarAnoMesPrevReal(dRef) === mesRef;
+        })
+        .sort((a, b) => (Number(a.numero) || 0) - (Number(b.numero) || 0));
+
+      const analisePedidosMes = pedidosMes.map(p => {
+        const faturamento = Number(p.valorTotalVenda ?? p.valorTotal) || 0;
+        const totalPecas = (p.grade && p.grade.total)
+          ? Number(p.grade.total)
+          : ((p.itens || []).reduce((acc, it) => acc + (Number(it.grade?.total) || 0), 0) || 1);
+        const prev = obterCustosPrevistosPedido(p);
+        const temFechamento = Boolean(p.fechamentoReal && p.fechamentoReal.realizado);
+
+        let real = { tecido: 0, costura: 0, aviamento: 0, estampa: 0, taxas: 0, total: 0 };
+        if (temFechamento) {
+          const fr = p.fechamentoReal.realizado || {};
+          const rTec = Number(fr.tecido) || 0;
+          const rCost = Number(fr.costura) || 0;
+          const rAv = Number(fr.aviamento) || 0;
+          const rEst = Number(fr.estampa) || 0;
+          const rTax = Number(fr.taxas) || 0;
+          const somaCampos = rTec + rCost + rAv + rEst + rTax;
+          const rTot = (somaCampos === 0 && Number(fr.total) > 0)
+            ? parseFloat(Number(fr.total).toFixed(2))
+            : parseFloat(somaCampos.toFixed(2));
+          real = {
+            tecido: parseFloat(rTec.toFixed(2)),
+            costura: parseFloat(rCost.toFixed(2)),
+            aviamento: parseFloat(rAv.toFixed(2)),
+            estampa: parseFloat(rEst.toFixed(2)),
+            taxas: parseFloat(rTax.toFixed(2)),
+            total: rTot
+          };
+        }
+
+        const desvio = temFechamento ? parseFloat((real.total - prev.total).toFixed(2)) : 0;
+        const lucroPrev = parseFloat((faturamento - prev.total).toFixed(2));
+        const margemPrev = faturamento > 0 ? (lucroPrev / faturamento) * 100 : 0;
+        const lucroReal = temFechamento ? parseFloat((faturamento - real.total).toFixed(2)) : 0;
+        const margemReal = (temFechamento && faturamento > 0) ? (lucroReal / faturamento) * 100 : 0;
+
+        return {
+          p,
+          faturamento,
+          totalPecas,
+          prev,
+          temFechamento,
+          real,
+          desvio,
+          lucroPrev,
+          margemPrev,
+          lucroReal,
+          margemReal
+        };
       });
 
-      const prevReceitas = pedidosMes.reduce((acc, p) => acc + (Number(p.valorTotalVenda) || 0), 0);
-      const prevCMV = pedidosMes.reduce((acc, p) => acc + (Number(p.custoTotalEstimado) || 0), 0);
+      if (
+        pedidoFiltroPrevistoRealizado !== 'geral' &&
+        !analisePedidosMes.some(item => String(item.p.id) === String(pedidoFiltroPrevistoRealizado))
+      ) {
+        pedidoFiltroPrevistoRealizado = 'geral';
+      }
 
-      // Receitas realizadas no caixa neste mês
-      const realReceitas = (db.lancamentosFinanceiros || [])
-        .filter(l => (l.tipo === 'Entrada' || l.tipo === 'Receita') && l.status !== 'Cancelado' && l.data && l.data.startsWith(mesRef))
-        .reduce((acc, l) => acc + (Number(l.valor) || 0), 0);
+      const itemPedidoSelecionado = pedidoFiltroPrevistoRealizado !== 'geral'
+        ? analisePedidosMes.find(item => String(item.p.id) === String(pedidoFiltroPrevistoRealizado)) || null
+        : null;
 
-      // Despesas fixas previstas para o mês
-      const despesasMes = despesasLista.filter(d => (d.dataVencimento && d.dataVencimento.startsWith(mesRef)) || d.recorrencia === 'Mensal');
-      const prevDespesasFixas = despesasMes.reduce((acc, d) => acc + d.valorReal, 0);
-
-      // Despesas realizadas (pagas) no caixa neste mês
-      const realDespesasTotal = (db.lancamentosFinanceiros || [])
-        .filter(l => (l.tipo === 'Saida' || l.tipo === 'Despesa') && l.status !== 'Cancelado' && l.data && l.data.startsWith(mesRef))
-        .reduce((acc, l) => acc + (Number(l.valor) || 0), 0);
-
-      // Comissões previstas
-      const prevComissoes = pedidosMes.reduce((acc, p) => {
-        const it = pedidosComissao.find(c => c.id === p.id);
-        return acc + (it ? it.comissaoValor : (Number(p.valorTotalVenda) || 0) * 0.03);
-      }, 0);
-
-      const realComissoes = pedidosComissao
-        .filter(c => c.comissaoStatus === 'Paga' && c.dataPagamentoComissao && c.dataPagamentoComissao.startsWith(mesRef))
-        .reduce((acc, c) => acc + c.comissaoValor, 0);
-
-      const prevSaidasTotal = prevCMV + prevDespesasFixas + prevComissoes;
-      const prevSaldo = prevReceitas - prevSaidasTotal;
-      const realSaldo = realReceitas - realDespesasTotal;
-
-      const percReceitas = prevReceitas > 0 ? Math.min(150, (realReceitas / prevReceitas) * 100) : (realReceitas > 0 ? 100 : 0);
-      const percDespesas = prevSaidasTotal > 0 ? Math.min(150, (realDespesasTotal / prevSaidasTotal) * 100) : (realDespesasTotal > 0 ? 100 : 0);
-
-      conteudoSubAbaHtml = `
-        <!-- Barra de Navegação Mensal -->
+      const headerEscopoHtml = `
+        <!-- Barra de Navegação Mensal + Seletor de Escopo -->
         <div class="card" style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
           <div>
-            <div style="font-size: 15px; font-weight: 800; color: #0f172a;">Comparativo Previsto x Realizado (Mês: ${mesRef})</div>
-            <div style="font-size: 11.5px; color: var(--text-gray-500);">Acompanhe a aderência do faturamento com as entradas no caixa e o controle de despesas orçadas vs pagas</div>
+            <div style="font-size: 15px; font-weight: 800; color: #0f172a;">
+              ${itemPedidoSelecionado
+                ? `Comparativo Previsto x Realizado — Pedido #${itemPedidoSelecionado.p.numero} (${escaparHtmlCompra(itemPedidoSelecionado.p.clienteNome || 'Cliente')})`
+                : `Comparativo Previsto x Realizado (Mês: ${mesRef})`}
+            </div>
+            <div style="font-size: 11.5px; color: var(--text-gray-500);">
+              ${itemPedidoSelecionado
+                ? 'Detalhamento individual dos 5 centros de custo, consumo de tecido e margem líquida do pedido selecionado'
+                : 'Visão consolidada com fonte única de dados entre receitas de caixa, custos reais de produção e despesas fixas do período'}
+            </div>
           </div>
-          <div style="display: flex; gap: 8px; align-items: center;">
+          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
             <button class="btn btn-secondary btn-sm" id="btnPrevRealMesAnt">◀ Mês Anterior</button>
             <input type="month" id="inputMesPrevReal" value="${mesRef}" class="form-control" style="width: 155px; font-weight: 700; text-align: center; height: 34px;">
             <button class="btn btn-secondary btn-sm" id="btnPrevRealMesProx">Próximo Mês ▶</button>
             <button class="btn btn-primary btn-sm" id="btnPrevRealMesHoje">Mês Atual</button>
-          </div>
-        </div>
-
-        <!-- 3 KPIs Comparativos Grandes -->
-        <div class="grid-cards-3" style="margin-bottom: 22px;">
-          <div class="card">
-            <div class="kpi-title">
-              <span>🟢 Entradas & Vendas de Uniformes</span>
-              <span class="status-pill status-green" style="font-size: 10px;">${percReceitas.toFixed(0)}% REALIZADO</span>
-            </div>
-            <div style="display: flex; justify-content: space-between; align-items: baseline; margin-top: 8px;">
-              <div>
-                <span style="font-size: 10.5px; color: var(--text-gray-500); text-transform: uppercase;">Previsto</span>
-                <div class="text-mono" style="font-size: 15px; font-weight: 700; color: #64748b;">${formatarMoeda(prevReceitas)}</div>
-              </div>
-              <div style="text-align: right;">
-                <span style="font-size: 10.5px; color: #166534; text-transform: uppercase; font-weight: 700;">Realizado no Caixa</span>
-                <div class="text-mono text-green" style="font-size: 18px; font-weight: 800;">${formatarMoeda(realReceitas)}</div>
-              </div>
-            </div>
-            <div class="prog-comparativo-bar">
-              <div class="prog-comparativo-fill" style="width: ${Math.min(100, percReceitas)}%; background: #10b981;"></div>
-            </div>
-            <div class="kpi-desc" style="margin-top: 6px;">
-              <span>Variação: ${formatarMoeda(realReceitas - prevReceitas)} (${realReceitas >= prevReceitas ? 'Meta Atingida' : 'Abaixo do Previsto'})</span>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="kpi-title">
-              <span>🔴 Saídas, Custos & Despesas</span>
-              <span class="status-pill ${realDespesasTotal <= prevSaidasTotal ? 'status-green' : 'status-red'}" style="font-size: 10px;">${percDespesas.toFixed(0)}% EXECUTADO</span>
-            </div>
-            <div style="display: flex; justify-content: space-between; align-items: baseline; margin-top: 8px;">
-              <div>
-                <span style="font-size: 10.5px; color: var(--text-gray-500); text-transform: uppercase;">Orçado</span>
-                <div class="text-mono" style="font-size: 15px; font-weight: 700; color: #64748b;">${formatarMoeda(prevSaidasTotal)}</div>
-              </div>
-              <div style="text-align: right;">
-                <span style="font-size: 10.5px; color: #991b1b; text-transform: uppercase; font-weight: 700;">Efetivado no Caixa</span>
-                <div class="text-mono text-red" style="font-size: 18px; font-weight: 800;">${formatarMoeda(realDespesasTotal)}</div>
-              </div>
-            </div>
-            <div class="prog-comparativo-bar">
-              <div class="prog-comparativo-fill" style="width: ${Math.min(100, percDespesas)}%; background: ${realDespesasTotal <= prevSaidasTotal ? '#059669' : '#dc2626'};"></div>
-            </div>
-            <div class="kpi-desc" style="margin-top: 6px;">
-              <span>Diferença: ${formatarMoeda(realDespesasTotal - prevSaidasTotal)} (${realDespesasTotal <= prevSaidasTotal ? 'Dentro do Orçamento' : 'Excedeu Orçamento'})</span>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="kpi-title">
-              <span>⚖️ Saldo Operacional Líquido do Mês</span>
-              <span class="status-pill ${realSaldo >= 0 ? 'status-green' : 'status-red'}" style="font-size: 10px;">FLUXO</span>
-            </div>
-            <div style="display: flex; justify-content: space-between; align-items: baseline; margin-top: 8px;">
-              <div>
-                <span style="font-size: 10.5px; color: var(--text-gray-500); text-transform: uppercase;">Projetado</span>
-                <div class="text-mono" style="font-size: 15px; font-weight: 700; color: #64748b;">${formatarMoeda(prevSaldo)}</div>
-              </div>
-              <div style="text-align: right;">
-                <span style="font-size: 10.5px; color: #0284c7; text-transform: uppercase; font-weight: 700;">Real Efetivo</span>
-                <div class="text-mono ${realSaldo >= 0 ? 'text-green' : 'text-red'}" style="font-size: 18px; font-weight: 800;">${formatarMoeda(realSaldo)}</div>
-              </div>
-            </div>
-            <div class="prog-comparativo-bar">
-              <div class="prog-comparativo-fill" style="width: 100%; background: ${realSaldo >= 0 ? '#3b82f6' : '#ef4444'};"></div>
-            </div>
-            <div class="kpi-desc" style="margin-top: 6px;">
-              <span>Desvio Real: ${formatarMoeda(realSaldo - prevSaldo)}</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Tabela Detalhada Previsto x Realizado -->
-        <div class="card">
-          <div class="table-header-bar" style="padding: 0 0 14px 0;">
-            <div>
-              <div class="table-title">Detalhamento por Categoria & Natureza Financeira</div>
-              <span style="font-size: 11px; color: var(--text-gray-500);">Análise discriminada de desvios orçamentários e taxa de execução por grupo de custo</span>
-            </div>
-          </div>
-
-          <div class="table-wrapper" style="margin-bottom: 0;">
-            <table class="erp-table">
-            <thead>
-              <tr>
-                <th>Natureza / Categoria Contábil</th>
-                <th style="text-align: right;">Previsto (R$)</th>
-                <th style="text-align: right;">Realizado (R$)</th>
-                <th style="text-align: right;">Variação (R$)</th>
-                <th style="width: 160px;">Execução (%)</th>
-                <th style="text-align: center;">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>📦 Receitas com Pedidos de Uniformes</strong></td>
-                <td class="text-mono" style="text-align: right;">${formatarMoeda(prevReceitas)}</td>
-                <td class="text-mono text-green" style="text-align: right; font-weight: 700;">${formatarMoeda(realReceitas)}</td>
-                <td class="text-mono ${realReceitas >= prevReceitas ? 'text-green' : 'text-red'}" style="text-align: right;">${formatarMoeda(realReceitas - prevReceitas)}</td>
-                <td>
-                  <div style="font-size: 11px; font-weight: 700; margin-bottom: 2px;">${percReceitas.toFixed(1)}%</div>
-                  <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${Math.min(100, percReceitas)}%; background: #10b981;"></div></div>
-                </td>
-                <td style="text-align: center;">
-                  <span class="status-pill ${realReceitas >= prevReceitas ? 'status-green' : 'status-yellow'}" style="font-size: 9.5px;">
-                    ${realReceitas >= prevReceitas ? 'ALCANÇADO' : 'EM ANDAMENTO'}
-                  </span>
-                </td>
-              </tr>
+            <input type="text" id="inputBuscaPedidoPrevReal" class="form-control" value="${escaparHtmlCompra(buscaPedidoPrevistoRealizado)}" placeholder="🔍 Buscar pedido (# ou cliente)..." style="width: 215px; height: 34px; font-size: 12.5px;">
+            <select id="selectEscopoPrevReal" class="form-control" style="min-width: 240px; max-width: 340px; height: 34px; font-weight: 700;">
               ${(() => {
-          // Cálculos Discriminados dos Custos de Produção Previstos nos Pedidos do Mês
-          const prevCostura = pedidosMes.reduce((acc, p) => {
-            if (p.itens && p.itens.length > 0) {
-              return acc + p.itens.reduce((s, it) => s + (numOuPadrao(it.custoCostura, 7.50) * (it.grade?.total || 0)), 0);
-            }
-            return acc + (numOuPadrao(p.custoCostura, 7.50) * (p.grade?.total || 1));
-          }, 0);
-
-          const prevTecido = pedidosMes.reduce((acc, p) => {
-            if (p.itens && p.itens.length > 0) {
-              return acc + p.itens.reduce((s, it) => s + (numOuPadrao(it.custoTecidoKg, 48.50) * numOuPadrao(it.consumoTecido, 0.28) * (1 + (numOuPadrao(it.margemErroTecido, 8.0) / 100)) * (it.grade?.total || 0)), 0);
-            }
-            return acc + (numOuPadrao(p.custoTecidoPorPeca, 14.67) * (p.grade?.total || 1));
-          }, 0);
-
-          const prevAviamento = pedidosMes.reduce((acc, p) => {
-            if (p.itens && p.itens.length > 0) {
-              return acc + p.itens.reduce((s, it) => s + (numOuPadrao(it.custoAviamento, 4.80) * (it.grade?.total || 0)), 0);
-            }
-            return acc + (numOuPadrao(p.custoAviamento, 4.80) * (p.grade?.total || 1));
-          }, 0);
-
-          const prevEstampa = pedidosMes.reduce((acc, p) => {
-            if (p.itens && p.itens.length > 0) {
-              return acc + p.itens.reduce((s, it) => s + ((parseFloat(it.custoEstampaTotal) || 0) * (it.grade?.total || 0)), 0);
-            }
-            return acc + 0;
-          }, 0);
-
-          const prevTaxasOperadora = pedidosMes.reduce((acc, p) => acc + (Number(p.taxaTotalOperadoraValor || p.pagamentoDetalhes?.taxaTotalOperadoraValor) || 0), 0);
-
-          // Custos Efetivamente Pagos no Caixa / Contas a Pagar
-          const realCostura = despesasPagas.filter(d => d.categoria === 'Mão de Obra / Facção' || d.id.includes('-COSTURA')).reduce((acc, d) => acc + d.valorReal, 0);
-          const realTecido = despesasPagas.filter(d => d.categoria === 'Tecidos & Matéria-Prima' || d.id.includes('-TECIDO')).reduce((acc, d) => acc + d.valorReal, 0);
-          const realAviamento = despesasPagas.filter(d => d.categoria === 'Aviamentos & Suprimentos' || d.id.includes('-AVIAMENTO')).reduce((acc, d) => acc + d.valorReal, 0);
-          const realEstampa = despesasPagas.filter(d => d.categoria === 'Estamparia & DTF' || d.id.includes('-ESTAMPA')).reduce((acc, d) => acc + d.valorReal, 0);
-          const realTaxasOperadora = despesasPagas.filter(d => d.categoria === 'Taxas & Encargos Financeiros' || d.id.includes('-TAXA-PAG')).reduce((acc, d) => acc + d.valorReal, 0);
-
-          function gerarLinhaItem(titulo, prev, real, corBarra) {
-            const perc = prev > 0 ? Math.min(100, (real / prev) * 100) : (real > 0 ? 100 : 0);
-            const varVal = prev - real;
-            return `
-                    <tr>
-                      <td><div style="padding-left: 12px;">${titulo}</div></td>
-                      <td class="text-mono" style="text-align: right;">${formatarMoeda(prev)}</td>
-                      <td class="text-mono text-red" style="text-align: right; font-weight: 700;">${formatarMoeda(real)}</td>
-                      <td class="text-mono ${real <= prev ? 'text-green' : 'text-red'}" style="text-align: right;">${formatarMoeda(varVal)}</td>
-                      <td>
-                        <div style="font-size: 11px; font-weight: 700; margin-bottom: 2px;">${perc.toFixed(1)}%</div>
-                        <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${perc}%; background: ${corBarra};"></div></div>
-                      </td>
-                      <td style="text-align: center;">
-                        <span class="status-pill ${real >= prev && prev > 0 ? 'status-green' : 'status-yellow'}" style="font-size: 9px;">
-                          ${real >= prev && prev > 0 ? 'QUITADO' : 'EM PRODUÇÃO'}
-                        </span>
-                      </td>
-                    </tr>
-                  `;
-          }
-
-          return `
-                  <!-- Linha Consolidada de Produção (Totalizador) -->
-                  <tr style="background: rgba(13, 148, 136, 0.05); font-weight: 800;">
-                    <td><strong>🧵 Custos Diretos de Produção (Total Consolidado da Fábrica)</strong></td>
-                    <td class="text-mono" style="text-align: right; font-weight: 800;">${formatarMoeda(prevCMV)}</td>
-                    <td class="text-mono text-red" style="text-align: right; font-weight: 800;">${formatarMoeda(realCostura + realTecido + realAviamento + realEstampa)}</td>
-                    <td class="text-mono ${(realCostura + realTecido + realAviamento + realEstampa) <= prevCMV ? 'text-green' : 'text-red'}" style="text-align: right;">${formatarMoeda(prevCMV - (realCostura + realTecido + realAviamento + realEstampa))}</td>
-                    <td>
-                      <div style="font-size: 11px; font-weight: 800; margin-bottom: 2px;">${prevCMV > 0 ? (((realCostura + realTecido + realAviamento + realEstampa) / prevCMV) * 100).toFixed(1) : 0}%</div>
-                      <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${prevCMV > 0 ? Math.min(100, ((realCostura + realTecido + realAviamento + realEstampa) / prevCMV) * 100) : 0}%; background: #0d9488;"></div></div>
-                    </td>
-                    <td style="text-align: center;">
-                      <span class="status-pill status-blue" style="font-size: 9.5px;">PRODUÇÃO</span>
-                    </td>
-                  </tr>
-                  <!-- Sublinhas Discriminadas Homologadas -->
-                  ${gerarLinhaItem('🪡 Mão de Obra de Costura / Facção', prevCostura, realCostura, '#d97706')}
-                  ${gerarLinhaItem('🧶 Tecidos & Matéria-Prima Têxtil', prevTecido, realTecido, '#0284c7')}
-                  ${gerarLinhaItem('✂️ Aviamentos, Linhas & Suprimentos', prevAviamento, realAviamento, '#64748b')}
-                  ${prevEstampa > 0 || realEstampa > 0 ? gerarLinhaItem('🎨 Estamparia, DTF & Personalizações', prevEstampa, realEstampa, '#8b5cf6') : ''}
-                  ${prevTaxasOperadora > 0 || realTaxasOperadora > 0 ? gerarLinhaItem('💳 Taxas de Meios de Pagamento (Cartão / Gateway)', prevTaxasOperadora, realTaxasOperadora, '#ef4444') : ''}
+                const termoBusca = String(buscaPedidoPrevistoRealizado || '').trim().toLowerCase();
+                const filtradosSelect = termoBusca
+                  ? analisePedidosMes.filter(item =>
+                      String(item.p.numero || '').toLowerCase().includes(termoBusca) ||
+                      String(item.p.clienteNome || '').toLowerCase().includes(termoBusca) ||
+                      (itemPedidoSelecionado && String(itemPedidoSelecionado.p.id) === String(item.p.id))
+                    )
+                  : analisePedidosMes;
+                return `
+                  <option value="geral" ${!itemPedidoSelecionado ? 'selected' : ''}>
+                    ${termoBusca ? `📊 Visão Geral (${filtradosSelect.length} encontrados)` : '📊 Visão Geral (Consolidado)'}
+                  </option>
+                  ${filtradosSelect.map(item => `
+                    <option value="${escaparHtmlCompra(String(item.p.id))}" ${itemPedidoSelecionado && String(itemPedidoSelecionado.p.id) === String(item.p.id) ? 'selected' : ''}>
+                      #${item.p.numero} - ${escaparHtmlCompra(item.p.clienteNome || 'Cliente')} - ${formatarMoeda(item.faturamento)}${item.temFechamento ? ' ✓' : ''}
+                    </option>
+                  `).join('')}
                 `;
-        })()}
-              <tr>
-                <td><strong>🏢 Despesas Fixas, Aluguel & Instalações</strong></td>
-                <td class="text-mono" style="text-align: right;">${formatarMoeda(prevDespesasFixas)}</td>
-                <td class="text-mono text-red" style="text-align: right; font-weight: 700;">${formatarMoeda(despesasPagas.reduce((acc, d) => acc + d.valorReal, 0))}</td>
-                <td class="text-mono" style="text-align: right;">${formatarMoeda(prevDespesasFixas - despesasPagas.reduce((acc, d) => acc + d.valorReal, 0))}</td>
-                <td>
-                  <div style="font-size: 11px; font-weight: 700; margin-bottom: 2px;">${prevDespesasFixas > 0 ? ((despesasPagas.reduce((acc, d) => acc + d.valorReal, 0) / prevDespesasFixas) * 100).toFixed(1) : 0}%</div>
-                  <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${prevDespesasFixas > 0 ? Math.min(100, (despesasPagas.reduce((acc, d) => acc + d.valorReal, 0) / prevDespesasFixas) * 100) : 0}%; background: #3b82f6;"></div></div>
-                </td>
-                <td style="text-align: center;"><span class="status-pill status-blue" style="font-size: 9.5px;">CONTROLADO</span></td>
-              </tr>
-              <tr>
-                <td><strong>💼 Comissões Comerciais de Vendas</strong></td>
-                <td class="text-mono" style="text-align: right;">${formatarMoeda(prevComissoes)}</td>
-                <td class="text-mono text-red" style="text-align: right; font-weight: 700;">${formatarMoeda(realComissoes)}</td>
-                <td class="text-mono text-green" style="text-align: right;">${formatarMoeda(prevComissoes - realComissoes)}</td>
-                <td>
-                  <div style="font-size: 11px; font-weight: 700; margin-bottom: 2px;">${prevComissoes > 0 ? ((realComissoes / prevComissoes) * 100).toFixed(1) : 0}%</div>
-                  <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${prevComissoes > 0 ? Math.min(100, (realComissoes / prevComissoes) * 100) : 0}%; background: #8b5cf6;"></div></div>
-                </td>
-                <td style="text-align: center;"><span class="status-pill status-yellow" style="font-size: 9.5px;">${realComissoes >= prevComissoes ? 'QUITADO' : 'PENDENTE'}</span></td>
-              </tr>
-              <tr style="background: #f8fafc; font-weight: 800; border-top: 2px solid var(--border-medium);">
-                <td>SALDO LÍQUIDO OPERACIONAL CONSOLIDADO</td>
-                <td class="text-mono" style="text-align: right;">${formatarMoeda(prevSaldo)}</td>
-                <td class="text-mono ${realSaldo >= 0 ? 'text-green' : 'text-red'}" style="text-align: right; font-size: 14px;">${formatarMoeda(realSaldo)}</td>
-                <td class="text-mono ${realSaldo >= prevSaldo ? 'text-green' : 'text-red'}" style="text-align: right;">${formatarMoeda(realSaldo - prevSaldo)}</td>
-                <td colspan="2" style="text-align: center; color: ${realSaldo >= prevSaldo ? '#166534' : '#991b1b'};">
-                  ${realSaldo >= prevSaldo ? '✅ Superávit vs Orçado' : '⚠️ Atenção aos Desvios'}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+              })()}
+            </select>
+            ${itemPedidoSelecionado ? `<button type="button" class="btn btn-secondary btn-sm" id="btnVoltarVisaoGeralPrevReal">↩ Voltar para Visão Geral</button>` : ''}
           </div>
         </div>
       `;
+
+      if (!itemPedidoSelecionado) {
+        // =============================================================
+        // MODO 1: VISÃO GERAL (CONSOLIDADO DO PERÍODO)
+        // =============================================================
+        const prevReceitas = parseFloat(analisePedidosMes.reduce((acc, item) => acc + item.faturamento, 0).toFixed(2));
+        const realReceitas = parseFloat(
+          (db.lancamentosFinanceiros || [])
+            .filter(l => (l.tipo === 'Entrada' || l.tipo === 'Receita') && l.status !== 'Cancelado' && normalizarAnoMesPrevReal(l.data) === mesRef)
+            .reduce((acc, l) => acc + (Number(l.valor) || 0), 0)
+            .toFixed(2)
+        );
+
+        const prevTecido = parseFloat(analisePedidosMes.reduce((acc, item) => acc + item.prev.tecido, 0).toFixed(2));
+        const prevCostura = parseFloat(analisePedidosMes.reduce((acc, item) => acc + item.prev.costura, 0).toFixed(2));
+        const prevAviamento = parseFloat(analisePedidosMes.reduce((acc, item) => acc + item.prev.aviamento, 0).toFixed(2));
+        const prevEstampa = parseFloat(analisePedidosMes.reduce((acc, item) => acc + item.prev.estampa, 0).toFixed(2));
+        const prevTaxas = parseFloat(analisePedidosMes.reduce((acc, item) => acc + item.prev.taxas, 0).toFixed(2));
+        const prevProducaoTotal = parseFloat((prevTecido + prevCostura + prevAviamento + prevEstampa + prevTaxas).toFixed(2));
+
+        const realTecido = parseFloat(analisePedidosMes.reduce((acc, item) => acc + (item.temFechamento ? item.real.tecido : 0), 0).toFixed(2));
+        const realCostura = parseFloat(analisePedidosMes.reduce((acc, item) => acc + (item.temFechamento ? item.real.costura : 0), 0).toFixed(2));
+        const realAviamento = parseFloat(analisePedidosMes.reduce((acc, item) => acc + (item.temFechamento ? item.real.aviamento : 0), 0).toFixed(2));
+        const realEstampa = parseFloat(analisePedidosMes.reduce((acc, item) => acc + (item.temFechamento ? item.real.estampa : 0), 0).toFixed(2));
+        const realTaxas = parseFloat(analisePedidosMes.reduce((acc, item) => acc + (item.temFechamento ? item.real.taxas : 0), 0).toFixed(2));
+        const realProducaoTotal = parseFloat((realTecido + realCostura + realAviamento + realEstampa + realTaxas).toFixed(2));
+
+        const qtdPedidosFechados = analisePedidosMes.filter(x => x.temFechamento).length;
+        const qtdPedidosTotal = analisePedidosMes.length;
+
+        // Despesas genuinamente fixas do mês (mesma regra contábil da DRE, sem duplicar custos de pedidos)
+        const despesasFixasDoMes = (db.despesasFixas || []).filter(d => {
+          if (!d) return false;
+          if (d.pedidoNumero) return false;
+          if (d.origemAutomatica) return false;
+          if (d.id && (String(d.id).startsWith('DESP-OP-') || String(d.id).startsWith('DESP-PREJ-'))) return false;
+          if (d.tipoCusto === 'Operacional') return false;
+          const ymVenc = normalizarAnoMesPrevReal(d.dataVencimento || d.data);
+          const ymPag = normalizarAnoMesPrevReal(d.dataPagamento);
+          return ymVenc === mesRef || ymPag === mesRef || d.recorrencia === 'Mensal';
+        });
+
+        const prevDespesasFixas = parseFloat(
+          despesasFixasDoMes.reduce((acc, d) => acc + (Number(d.valor !== undefined ? d.valor : d.valorMensal) || 0), 0).toFixed(2)
+        );
+        const realDespesasFixas = parseFloat(
+          despesasFixasDoMes
+            .filter(d => {
+              if (d.status !== 'Pago') return false;
+              const ymRefPag = normalizarAnoMesPrevReal(d.dataPagamento || d.dataVencimento || d.data);
+              if (ymRefPag) return ymRefPag === mesRef;
+              return d.recorrencia === 'Mensal';
+            })
+            .reduce((acc, d) => acc + (Number(d.valorPago !== undefined ? d.valorPago : (d.valor !== undefined ? d.valor : d.valorMensal)) || 0), 0)
+            .toFixed(2)
+        );
+
+        // Comissões do período
+        const idsPedidosMes = new Set(analisePedidosMes.map(item => String(item.p.id)));
+        const prevComissoes = parseFloat(
+          analisePedidosMes.reduce((acc, item) => {
+            const it = pedidosComissao.find(c => String(c.id) === String(item.p.id));
+            return acc + (it ? it.comissaoValor : item.faturamento * 0.03);
+          }, 0).toFixed(2)
+        );
+        const realComissoes = parseFloat(
+          pedidosComissao
+            .filter(c => {
+              if (c.comissaoStatus !== 'Paga') return false;
+              const ymCom = normalizarAnoMesPrevReal(c.dataPagamentoComissao);
+              if (ymCom) return ymCom === mesRef;
+              return idsPedidosMes.has(String(c.id));
+            })
+            .reduce((acc, c) => acc + (Number(c.comissaoValor) || 0), 0)
+            .toFixed(2)
+        );
+
+        const prevSaidasTotal = parseFloat((prevProducaoTotal + prevDespesasFixas + prevComissoes).toFixed(2));
+        const realSaidasTotal = parseFloat((realProducaoTotal + realDespesasFixas + realComissoes).toFixed(2));
+        const prevSaldo = parseFloat((prevReceitas - prevSaidasTotal).toFixed(2));
+        const realSaldo = parseFloat((realReceitas - realSaidasTotal).toFixed(2));
+
+        const percReceitas = prevReceitas > 0 ? (realReceitas / prevReceitas) * 100 : (realReceitas > 0 ? 100 : 0);
+        const percDespesas = prevSaidasTotal > 0 ? (realSaidasTotal / prevSaidasTotal) * 100 : (realSaidasTotal > 0 ? 100 : 0);
+
+        function gerarLinhaProducaoGeral(titulo, prevVal, realVal, corBarra) {
+          const perc = prevVal > 0 ? (realVal / prevVal) * 100 : (realVal > 0 ? 100 : 0);
+          const diff = parseFloat((realVal - prevVal).toFixed(2));
+          const diffCor = diff > 0.009 ? 'text-red' : (diff < -0.009 ? 'text-green' : '');
+          let badgeClass = 'status-gray';
+          let badgeText = 'SEM MOV.';
+          if (prevVal === 0 && realVal === 0) {
+            badgeClass = 'status-gray';
+            badgeText = 'SEM MOV.';
+          } else if (qtdPedidosFechados === 0) {
+            badgeClass = 'status-yellow';
+            badgeText = 'EM ABERTO';
+          } else if (diff > 0.009) {
+            badgeClass = 'status-red';
+            badgeText = 'ESTOURO';
+          } else if (qtdPedidosFechados < qtdPedidosTotal) {
+            badgeClass = 'status-blue';
+            badgeText = `PARCIAL (${qtdPedidosFechados}/${qtdPedidosTotal})`;
+          } else if (diff < -0.009) {
+            badgeClass = 'status-green';
+            badgeText = 'ECONOMIA';
+          } else {
+            badgeClass = 'status-green';
+            badgeText = 'NO ORÇADO';
+          }
+          return `
+            <tr>
+              <td><div style="padding-left: 12px;">${titulo}</div></td>
+              <td class="text-mono" style="text-align: right;">${formatarMoeda(prevVal)}</td>
+              <td class="text-mono ${realVal > prevVal + 0.009 ? 'text-red' : ''}" style="text-align: right; font-weight: 700;">${formatarMoeda(realVal)}</td>
+              <td class="text-mono ${diffCor}" style="text-align: right; font-weight: 700;">${formatarVariacaoCustoPrevReal(diff)}</td>
+              <td>
+                <div style="font-size: 11px; font-weight: 700; margin-bottom: 2px;">${perc.toFixed(1)}%</div>
+                <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${Math.min(100, perc)}%; background: ${corBarra};"></div></div>
+              </td>
+              <td style="text-align: center;">
+                <span class="status-pill ${badgeClass}" style="font-size: 9px;">${badgeText}</span>
+              </td>
+            </tr>
+          `;
+        }
+
+        const percProdTotal = prevProducaoTotal > 0 ? (realProducaoTotal / prevProducaoTotal) * 100 : (realProducaoTotal > 0 ? 100 : 0);
+        const diffProdTotal = parseFloat((realProducaoTotal - prevProducaoTotal).toFixed(2));
+        const percFixas = prevDespesasFixas > 0 ? (realDespesasFixas / prevDespesasFixas) * 100 : (realDespesasFixas > 0 ? 100 : 0);
+        const diffFixas = parseFloat((realDespesasFixas - prevDespesasFixas).toFixed(2));
+        const percCom = prevComissoes > 0 ? (realComissoes / prevComissoes) * 100 : (realComissoes > 0 ? 100 : 0);
+        const diffCom = parseFloat((realComissoes - prevComissoes).toFixed(2));
+
+        conteudoSubAbaHtml = `
+          ${headerEscopoHtml}
+
+          <!-- 3 KPIs Comparativos Grandes (Mesma Fonte da Tabela) -->
+          <div class="grid-cards-3" style="margin-bottom: 22px;">
+            <div class="card">
+              <div class="kpi-title">
+                <span>🟢 Entradas & Vendas de Uniformes</span>
+                <span class="status-pill status-green" style="font-size: 10px;">${percReceitas.toFixed(0)}% REALIZADO</span>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: baseline; margin-top: 8px;">
+                <div>
+                  <span style="font-size: 10.5px; color: var(--text-gray-500); text-transform: uppercase;">Previsto (Pedidos)</span>
+                  <div class="text-mono" style="font-size: 15px; font-weight: 700; color: #64748b;">${formatarMoeda(prevReceitas)}</div>
+                </div>
+                <div style="text-align: right;">
+                  <span style="font-size: 10.5px; color: #166534; text-transform: uppercase; font-weight: 700;">Realizado no Caixa</span>
+                  <div class="text-mono text-green" style="font-size: 18px; font-weight: 800;">${formatarMoeda(realReceitas)}</div>
+                </div>
+              </div>
+              <div class="prog-comparativo-bar">
+                <div class="prog-comparativo-fill" style="width: ${Math.min(100, percReceitas)}%; background: #10b981;"></div>
+              </div>
+              <div class="kpi-desc" style="margin-top: 6px;">
+                <span>Variação: ${formatarVariacaoCustoPrevReal(realReceitas - prevReceitas)} (${realReceitas >= prevReceitas ? 'Meta Atingida' : 'Abaixo do Previsto'})</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="kpi-title">
+                <span>🔴 Saídas, Custos & Despesas</span>
+                <span class="status-pill ${realSaidasTotal <= prevSaidasTotal ? 'status-green' : 'status-red'}" style="font-size: 10px;">${percDespesas.toFixed(0)}% EXECUTADO</span>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: baseline; margin-top: 8px;">
+                <div>
+                  <span style="font-size: 10.5px; color: var(--text-gray-500); text-transform: uppercase;">Orçado Total</span>
+                  <div class="text-mono" style="font-size: 15px; font-weight: 700; color: #64748b;">${formatarMoeda(prevSaidasTotal)}</div>
+                </div>
+                <div style="text-align: right;">
+                  <span style="font-size: 10.5px; color: #991b1b; text-transform: uppercase; font-weight: 700;">Realizado (Fábrica + Fixas)</span>
+                  <div class="text-mono ${realSaidasTotal > prevSaidasTotal + 0.009 ? 'text-red' : ''}" style="font-size: 18px; font-weight: 800;">${formatarMoeda(realSaidasTotal)}</div>
+                </div>
+              </div>
+              <div class="prog-comparativo-bar">
+                <div class="prog-comparativo-fill" style="width: ${Math.min(100, percDespesas)}%; background: ${realSaidasTotal <= prevSaidasTotal ? '#059669' : '#dc2626'};"></div>
+              </div>
+              <div class="kpi-desc" style="margin-top: 6px;">
+                <span>Desvio: ${formatarVariacaoCustoPrevReal(realSaidasTotal - prevSaidasTotal)} • ${qtdPedidosFechados}/${qtdPedidosTotal} pedidos fechados</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="kpi-title">
+                <span>⚖️ Saldo Operacional Líquido do Mês</span>
+                <span class="status-pill ${realSaldo >= 0 ? 'status-green' : 'status-red'}" style="font-size: 10px;">CONSOLIDADO</span>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: baseline; margin-top: 8px;">
+                <div>
+                  <span style="font-size: 10.5px; color: var(--text-gray-500); text-transform: uppercase;">Projetado</span>
+                  <div class="text-mono" style="font-size: 15px; font-weight: 700; color: #64748b;">${formatarMoeda(prevSaldo)}</div>
+                </div>
+                <div style="text-align: right;">
+                  <span style="font-size: 10.5px; color: #0284c7; text-transform: uppercase; font-weight: 700;">Real Efetivo</span>
+                  <div class="text-mono ${realSaldo >= 0 ? 'text-green' : 'text-red'}" style="font-size: 18px; font-weight: 800;">${formatarMoeda(realSaldo)}</div>
+                </div>
+              </div>
+              <div class="prog-comparativo-bar">
+                <div class="prog-comparativo-fill" style="width: 100%; background: ${realSaldo >= 0 ? '#3b82f6' : '#ef4444'};"></div>
+              </div>
+              <div class="kpi-desc" style="margin-top: 6px;">
+                <span>Desvio vs Projetado: ${formatarVariacaoCustoPrevReal(realSaldo - prevSaldo)}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tabela 1: Detalhamento por Categoria & Natureza Financeira -->
+          <div class="card">
+            <div class="table-header-bar" style="padding: 0 0 14px 0;">
+              <div>
+                <div class="table-title">Detalhamento por Categoria & Natureza Financeira</div>
+                <span style="font-size: 11px; color: var(--text-gray-500);">Custos diretos somados de <code>obterCustosPrevistosPedido(p)</code> (Previsto) vs <code>p.fechamentoReal</code> (Realizado)</span>
+              </div>
+            </div>
+
+            <div class="table-wrapper" style="margin-bottom: 0;">
+              <table class="erp-table">
+                <thead>
+                  <tr>
+                    <th>Natureza / Categoria Contábil</th>
+                    <th style="text-align: right;">Previsto (R$)</th>
+                    <th style="text-align: right;">Realizado (R$)</th>
+                    <th style="text-align: right;">Variação (R$)</th>
+                    <th style="width: 160px;">Execução (%)</th>
+                    <th style="text-align: center;">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>📦 Receitas com Pedidos de Uniformes</strong></td>
+                    <td class="text-mono" style="text-align: right;">${formatarMoeda(prevReceitas)}</td>
+                    <td class="text-mono text-green" style="text-align: right; font-weight: 700;">${formatarMoeda(realReceitas)}</td>
+                    <td class="text-mono ${realReceitas >= prevReceitas ? 'text-green' : 'text-red'}" style="text-align: right; font-weight: 700;">${formatarVariacaoCustoPrevReal(realReceitas - prevReceitas)}</td>
+                    <td>
+                      <div style="font-size: 11px; font-weight: 700; margin-bottom: 2px;">${percReceitas.toFixed(1)}%</div>
+                      <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${Math.min(100, percReceitas)}%; background: #10b981;"></div></div>
+                    </td>
+                    <td style="text-align: center;">
+                      <span class="status-pill ${realReceitas >= prevReceitas && prevReceitas > 0 ? 'status-green' : 'status-yellow'}" style="font-size: 9.5px;">
+                        ${realReceitas >= prevReceitas && prevReceitas > 0 ? 'ALCANÇADO' : 'EM ANDAMENTO'}
+                      </span>
+                    </td>
+                  </tr>
+
+                  <!-- Linha Consolidada de Produção (Totalizador) -->
+                  <tr style="background: rgba(13, 148, 136, 0.05); font-weight: 800;">
+                    <td><strong>🧵 Custos Diretos de Produção (Total — ${qtdPedidosFechados}/${qtdPedidosTotal} fechados)</strong></td>
+                    <td class="text-mono" style="text-align: right; font-weight: 800;">${formatarMoeda(prevProducaoTotal)}</td>
+                    <td class="text-mono ${diffProdTotal > 0.009 ? 'text-red' : ''}" style="text-align: right; font-weight: 800;">${formatarMoeda(realProducaoTotal)}</td>
+                    <td class="text-mono ${diffProdTotal > 0.009 ? 'text-red' : (diffProdTotal < -0.009 ? 'text-green' : '')}" style="text-align: right; font-weight: 800;">${formatarVariacaoCustoPrevReal(diffProdTotal)}</td>
+                    <td>
+                      <div style="font-size: 11px; font-weight: 800; margin-bottom: 2px;">${percProdTotal.toFixed(1)}%</div>
+                      <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${Math.min(100, percProdTotal)}%; background: #0d9488;"></div></div>
+                    </td>
+                    <td style="text-align: center;">
+                      <span class="status-pill ${qtdPedidosFechados === 0 ? 'status-yellow' : (diffProdTotal > 0.009 ? 'status-red' : 'status-blue')}" style="font-size: 9.5px;">
+                        ${qtdPedidosFechados === 0 ? 'EM ABERTO' : (qtdPedidosFechados < qtdPedidosTotal ? 'PARCIAL' : 'FECHADO')}
+                      </span>
+                    </td>
+                  </tr>
+                  ${gerarLinhaProducaoGeral('🧶 Tecidos & Malharia', prevTecido, realTecido, '#0284c7')}
+                  ${gerarLinhaProducaoGeral('🪡 Costura & Mão de Obra', prevCostura, realCostura, '#d97706')}
+                  ${gerarLinhaProducaoGeral('🏷️ Aviamentos & Embalagem', prevAviamento, realAviamento, '#64748b')}
+                  ${gerarLinhaProducaoGeral('🎨 Estamparia, DTF & Bordado', prevEstampa, realEstampa, '#8b5cf6')}
+                  ${gerarLinhaProducaoGeral('💳 Taxas & Frete', prevTaxas, realTaxas, '#ef4444')}
+
+                  <tr>
+                    <td><strong>🏢 Despesas Fixas, Aluguel & Instalações</strong></td>
+                    <td class="text-mono" style="text-align: right;">${formatarMoeda(prevDespesasFixas)}</td>
+                    <td class="text-mono ${diffFixas > 0.009 ? 'text-red' : ''}" style="text-align: right; font-weight: 700;">${formatarMoeda(realDespesasFixas)}</td>
+                    <td class="text-mono ${diffFixas > 0.009 ? 'text-red' : (diffFixas < -0.009 ? 'text-green' : '')}" style="text-align: right; font-weight: 700;">${formatarVariacaoCustoPrevReal(diffFixas)}</td>
+                    <td>
+                      <div style="font-size: 11px; font-weight: 700; margin-bottom: 2px;">${percFixas.toFixed(1)}%</div>
+                      <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${Math.min(100, percFixas)}%; background: #3b82f6;"></div></div>
+                    </td>
+                    <td style="text-align: center;">
+                      <span class="status-pill ${realDespesasFixas >= prevDespesasFixas && prevDespesasFixas > 0 ? 'status-green' : 'status-blue'}" style="font-size: 9.5px;">
+                        ${realDespesasFixas >= prevDespesasFixas && prevDespesasFixas > 0 ? 'QUITADO' : 'CONTROLADO'}
+                      </span>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><strong>💼 Comissões Comerciais de Vendas</strong></td>
+                    <td class="text-mono" style="text-align: right;">${formatarMoeda(prevComissoes)}</td>
+                    <td class="text-mono ${diffCom > 0.009 ? 'text-red' : ''}" style="text-align: right; font-weight: 700;">${formatarMoeda(realComissoes)}</td>
+                    <td class="text-mono ${diffCom > 0.009 ? 'text-red' : (diffCom < -0.009 ? 'text-green' : '')}" style="text-align: right; font-weight: 700;">${formatarVariacaoCustoPrevReal(diffCom)}</td>
+                    <td>
+                      <div style="font-size: 11px; font-weight: 700; margin-bottom: 2px;">${percCom.toFixed(1)}%</div>
+                      <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${Math.min(100, percCom)}%; background: #8b5cf6;"></div></div>
+                    </td>
+                    <td style="text-align: center;">
+                      <span class="status-pill ${realComissoes >= prevComissoes && prevComissoes > 0 ? 'status-green' : 'status-yellow'}" style="font-size: 9.5px;">
+                        ${realComissoes >= prevComissoes && prevComissoes > 0 ? 'QUITADO' : 'PENDENTE'}
+                      </span>
+                    </td>
+                  </tr>
+                  <tr style="background: #f8fafc; font-weight: 800; border-top: 2px solid var(--border-medium);">
+                    <td>SALDO LÍQUIDO OPERACIONAL CONSOLIDADO</td>
+                    <td class="text-mono" style="text-align: right;">${formatarMoeda(prevSaldo)}</td>
+                    <td class="text-mono ${realSaldo >= 0 ? 'text-green' : 'text-red'}" style="text-align: right; font-size: 14px;">${formatarMoeda(realSaldo)}</td>
+                    <td class="text-mono ${realSaldo >= prevSaldo ? 'text-green' : 'text-red'}" style="text-align: right;">${formatarVariacaoCustoPrevReal(realSaldo - prevSaldo)}</td>
+                    <td colspan="2" style="text-align: center; color: ${realSaldo >= prevSaldo ? '#166534' : '#991b1b'};">
+                      ${realSaldo >= prevSaldo ? '✅ Superávit vs Orçado' : '⚠️ Atenção aos Desvios'}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Tabela 2: Detalhamento por Pedido no Período -->
+          <div class="card" style="margin-top: 20px;">
+            <div class="table-header-bar" style="padding: 0 0 14px 0;">
+              <div>
+                <div class="table-title">Detalhamento por Pedido no Período (${analisePedidosMes.length})</div>
+                <span style="font-size: 11px; color: var(--text-gray-500);">Clique em qualquer pedido abaixo para abrir o comparativo detalhado dos seus 5 centros de custo</span>
+              </div>
+            </div>
+
+            <div class="table-wrapper" style="margin-bottom: 0;">
+              <table class="erp-table">
+                <thead>
+                  <tr>
+                    <th>Pedido</th>
+                    <th>Cliente</th>
+                    <th style="text-align: right;">Faturamento</th>
+                    <th style="text-align: right;">Custo Previsto</th>
+                    <th style="text-align: right;">Custo Real</th>
+                    <th style="text-align: right;">Desvio (R$)</th>
+                    <th style="text-align: right;">Lucro Real (%)</th>
+                    <th style="text-align: center;">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${analisePedidosMes.length === 0 ? `
+                    <tr>
+                      <td colspan="8" style="text-align: center; padding: 24px; color: var(--text-gray-500);">
+                        Nenhum pedido encontrado para o mês ${mesRef}.
+                      </td>
+                    </tr>
+                  ` : analisePedidosMes.map(item => {
+                    const desvioCls = item.desvio > 0.009 ? 'text-red' : (item.desvio < -0.009 ? 'text-green' : '');
+                    const lucroCls = item.lucroReal >= 0 ? 'text-green' : 'text-red';
+                    return `
+                      <tr class="row-pedido-prev-real" data-pedido-id="${escaparHtmlCompra(String(item.p.id))}" style="cursor: pointer;" title="Clique para inspecionar o pedido #${item.p.numero}">
+                        <td><strong>#${item.p.numero}</strong> <span style="font-size: 10.5px; color: var(--text-gray-500);">(${item.totalPecas} pçs)</span></td>
+                        <td>${escaparHtmlCompra(item.p.clienteNome || 'Cliente')}</td>
+                        <td class="text-mono" style="text-align: right; font-weight: 700;">${formatarMoeda(item.faturamento)}</td>
+                        <td class="text-mono" style="text-align: right;">${formatarMoeda(item.prev.total)}</td>
+                        <td class="text-mono" style="text-align: right; font-weight: 700;">
+                          ${item.temFechamento ? formatarMoeda(item.real.total) : '<span style="color: #94a3b8; font-weight: 500;">—</span>'}
+                        </td>
+                        <td class="text-mono ${item.temFechamento ? desvioCls : ''}" style="text-align: right; font-weight: 700;">
+                          ${item.temFechamento ? formatarVariacaoCustoPrevReal(item.desvio) : '<span style="color: #94a3b8; font-weight: 500;">—</span>'}
+                        </td>
+                        <td class="text-mono ${item.temFechamento ? lucroCls : ''}" style="text-align: right; font-weight: 700;">
+                          ${item.temFechamento
+                            ? `${formatarMoeda(item.lucroReal)} <span style="font-size: 11px;">(${item.margemReal.toFixed(1)}%)</span>`
+                            : `<span style="color: #64748b; font-weight: 600; font-size: 11px;">Prev: ${item.margemPrev.toFixed(1)}%</span>`}
+                        </td>
+                        <td style="text-align: center;">
+                          <span class="status-pill ${item.temFechamento ? 'status-green' : 'status-yellow'}" style="font-size: 9.5px;">
+                            ${item.temFechamento ? 'Fechado' : 'Em Aberto'}
+                          </span>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      } else {
+        // =============================================================
+        // MODO 2: PEDIDO ESPECÍFICO
+        // =============================================================
+        const { p, faturamento, totalPecas, prev, temFechamento, real, desvio, lucroPrev, margemPrev, lucroReal, margemReal } = itemPedidoSelecionado;
+        const recebidoLancamentos = parseFloat(
+          (db.lancamentosFinanceiros || [])
+            .filter(l => (l.tipo === 'Entrada' || l.tipo === 'Receita') && l.status !== 'Cancelado')
+            .filter(l => (p.id && String(l.pedidoId) === String(p.id)) || (p.numero && l.pedidoNumero === p.numero))
+            .reduce((acc, l) => acc + (Number(l.valor) || 0), 0)
+            .toFixed(2)
+        );
+        const recebidoPedido = recebidoLancamentos > 0
+          ? recebidoLancamentos
+          : parseFloat((Number(p.valorSinalPago) || (p.sinalPago ? faturamento * 0.5 : 0)).toFixed(2));
+        const percRecebidoPed = faturamento > 0 ? (recebidoPedido / faturamento) * 100 : 0;
+
+        const percCustoPed = prev.total > 0 && temFechamento ? (real.total / prev.total) * 100 : 0;
+        const difMargemPp = temFechamento ? (margemReal - margemPrev) : 0;
+
+        const fechObj = p.fechamentoReal || {};
+        const qtdPrevTec = Number(fechObj.qtdPrevistaTecido ?? prev.qtdPrevistaTecido) || 0;
+        const qtdRealTec = Number(fechObj.qtdRealTecido) || 0;
+        const unTec = escaparHtmlCompra(fechObj.unidadeTecido || prev.unidadeTecido || 'kg');
+        let consumoTecidoHtml = '';
+        if (temFechamento && (qtdPrevTec > 0 || qtdRealTec > 0)) {
+          const deltaQtd = parseFloat((qtdRealTec - qtdPrevTec).toFixed(2));
+          const deltaTxt = Math.abs(deltaQtd) < 0.01
+            ? 'Exato'
+            : `${deltaQtd > 0 ? '+' : '-'}${Math.abs(deltaQtd).toFixed(2)} ${unTec}`;
+          const deltaCor = deltaQtd > 0.01 ? '#dc2626' : (deltaQtd < -0.01 ? '#059669' : '#475569');
+          consumoTecidoHtml = `
+            <div style="font-size: 11px; color: #475569; margin-top: 3px;">
+              📏 Consumo: Previsto <strong>${qtdPrevTec.toFixed(2)} ${unTec}</strong> vs Real <strong>${qtdRealTec.toFixed(2)} ${unTec}</strong>
+              (<span style="color: ${deltaCor}; font-weight: 700;">${deltaTxt}</span>)
+            </div>
+          `;
+        } else if (qtdPrevTec > 0) {
+          consumoTecidoHtml = `
+            <div style="font-size: 11px; color: #64748b; margin-top: 3px;">
+              📏 Consumo previsto: <strong>${qtdPrevTec.toFixed(2)} ${unTec}</strong> (aguardando fechamento)
+            </div>
+          `;
+        }
+
+        const centrosPedido = [
+          { nome: '🧶 Tecidos & Malharia', prevVal: prev.tecido, realVal: real.tecido, cor: '#0284c7', extraHtml: consumoTecidoHtml },
+          { nome: '🪡 Costura & Mão de Obra', prevVal: prev.costura, realVal: real.costura, cor: '#d97706', extraHtml: '' },
+          { nome: '🏷️ Aviamentos & Embalagem', prevVal: prev.aviamento, realVal: real.aviamento, cor: '#64748b', extraHtml: '' },
+          { nome: '🎨 Estamparia, DTF & Bordado', prevVal: prev.estampa, realVal: real.estampa, cor: '#8b5cf6', extraHtml: '' },
+          { nome: '💳 Taxas & Frete', prevVal: prev.taxas, realVal: real.taxas, cor: '#ef4444', extraHtml: '' }
+        ];
+
+        conteudoSubAbaHtml = `
+          ${headerEscopoHtml}
+
+          <!-- 3 KPIs do Pedido Selecionado -->
+          <div class="grid-cards-3" style="margin-bottom: 22px;">
+            <div class="card">
+              <div class="kpi-title">
+                <span>📦 Faturamento do Pedido #${p.numero}</span>
+                <span class="status-pill ${temFechamento ? 'status-green' : 'status-yellow'}" style="font-size: 10px;">
+                  ${temFechamento ? 'FECHADO' : 'EM ABERTO'}
+                </span>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: baseline; margin-top: 8px;">
+                <div>
+                  <span style="font-size: 10.5px; color: var(--text-gray-500); text-transform: uppercase;">Valor Total</span>
+                  <div class="text-mono" style="font-size: 18px; font-weight: 800; color: #0f172a;">${formatarMoeda(faturamento)}</div>
+                </div>
+                <div style="text-align: right;">
+                  <span style="font-size: 10.5px; color: #166534; text-transform: uppercase; font-weight: 700;">Recebido no Caixa</span>
+                  <div class="text-mono text-green" style="font-size: 15px; font-weight: 800;">${formatarMoeda(recebidoPedido)} (${percRecebidoPed.toFixed(0)}%)</div>
+                </div>
+              </div>
+              <div class="prog-comparativo-bar">
+                <div class="prog-comparativo-fill" style="width: ${Math.min(100, percRecebidoPed)}%; background: #10b981;"></div>
+              </div>
+              <div class="kpi-desc" style="margin-top: 6px;">
+                <span>Cliente: <strong>${escaparHtmlCompra(p.clienteNome || 'Cliente')}</strong> • ${totalPecas} peças</span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="kpi-title">
+                <span>🛠️ Custo Previsto vs Realizado</span>
+                <span class="status-pill ${!temFechamento ? 'status-yellow' : (desvio <= 0.009 ? 'status-green' : 'status-red')}" style="font-size: 10px;">
+                  ${!temFechamento ? 'AGUARDANDO' : `${percCustoPed.toFixed(0)}% EXECUTADO`}
+                </span>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: baseline; margin-top: 8px;">
+                <div>
+                  <span style="font-size: 10.5px; color: var(--text-gray-500); text-transform: uppercase;">Previsto</span>
+                  <div class="text-mono" style="font-size: 15px; font-weight: 700; color: #64748b;">${formatarMoeda(prev.total)}</div>
+                </div>
+                <div style="text-align: right;">
+                  <span style="font-size: 10.5px; color: #991b1b; text-transform: uppercase; font-weight: 700;">Realizado</span>
+                  <div class="text-mono ${temFechamento && desvio > 0.009 ? 'text-red' : ''}" style="font-size: 18px; font-weight: 800;">
+                    ${temFechamento ? formatarMoeda(real.total) : 'Em aberto'}
+                  </div>
+                </div>
+              </div>
+              <div class="prog-comparativo-bar">
+                <div class="prog-comparativo-fill" style="width: ${temFechamento ? Math.min(100, percCustoPed) : 0}%; background: ${desvio <= 0.009 ? '#059669' : '#dc2626'};"></div>
+              </div>
+              <div class="kpi-desc" style="margin-top: 6px;">
+                <span>
+                  ${temFechamento
+                    ? `Desvio: ${formatarVariacaoCustoPrevReal(desvio)} (${desvio > 0.009 ? 'Estouro de Custo' : (desvio < -0.009 ? 'Economia na Produção' : 'Dentro do Orçamento')})`
+                    : 'Fechamento operacional ainda não lançado na entrega.'}
+                </span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="kpi-title">
+                <span>💰 Lucro Líquido Real (+ Margem %)</span>
+                <span class="status-pill ${!temFechamento ? 'status-gray' : (lucroReal >= 0 ? 'status-green' : 'status-red')}" style="font-size: 10px;">
+                  ${temFechamento ? `${margemReal.toFixed(1)}% MARGEM` : `PREV: ${margemPrev.toFixed(1)}%`}
+                </span>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: baseline; margin-top: 8px;">
+                <div>
+                  <span style="font-size: 10.5px; color: var(--text-gray-500); text-transform: uppercase;">Lucro Previsto</span>
+                  <div class="text-mono" style="font-size: 15px; font-weight: 700; color: #64748b;">${formatarMoeda(lucroPrev)} (${margemPrev.toFixed(1)}%)</div>
+                </div>
+                <div style="text-align: right;">
+                  <span style="font-size: 10.5px; color: #0284c7; text-transform: uppercase; font-weight: 700;">Lucro Real</span>
+                  <div class="text-mono ${temFechamento ? (lucroReal >= 0 ? 'text-green' : 'text-red') : ''}" style="font-size: 18px; font-weight: 800;">
+                    ${temFechamento ? `${formatarMoeda(lucroReal)} (${margemReal.toFixed(1)}%)` : '—'}
+                  </div>
+                </div>
+              </div>
+              <div class="prog-comparativo-bar">
+                <div class="prog-comparativo-fill" style="width: ${temFechamento ? Math.min(100, Math.max(0, margemReal)) : Math.min(100, Math.max(0, margemPrev))}%; background: ${!temFechamento ? '#94a3b8' : (lucroReal >= 0 ? '#3b82f6' : '#ef4444')};"></div>
+              </div>
+              <div class="kpi-desc" style="margin-top: 6px;">
+                <span>
+                  ${temFechamento
+                    ? `Impacto na margem: ${difMargemPp >= 0 ? '+' : ''}${difMargemPp.toFixed(1)} p.p. (${formatarVariacaoCustoPrevReal(lucroReal - lucroPrev)})`
+                    : `Lucro projetado de ${formatarMoeda(lucroPrev)} aguardando fechamento.`}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tabela dos 5 Centros de Custo do Pedido -->
+          <div class="card">
+            <div class="table-header-bar" style="padding: 0 0 14px 0;">
+              <div>
+                <div class="table-title">Centros de Custo do Pedido #${p.numero}</div>
+                <span style="font-size: 11px; color: var(--text-gray-500);">Comparativo entre o orçamento previsto e os valores registrados no fechamento operacional</span>
+              </div>
+            </div>
+
+            <div class="table-wrapper" style="margin-bottom: 0;">
+              <table class="erp-table">
+                <thead>
+                  <tr>
+                    <th>Centro de Custo / Categoria</th>
+                    <th style="text-align: right;">Previsto (R$)</th>
+                    <th style="text-align: right;">Realizado (R$)</th>
+                    <th style="text-align: right;">Variação (R$)</th>
+                    <th style="width: 160px;">Execução (%)</th>
+                    <th style="text-align: center;">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${centrosPedido.map(c => {
+                    const varVal = temFechamento ? parseFloat((c.realVal - c.prevVal).toFixed(2)) : 0;
+                    const execPerc = temFechamento
+                      ? (c.prevVal > 0 ? (c.realVal / c.prevVal) * 100 : (c.realVal > 0 ? 100 : 0))
+                      : 0;
+                    let badgeCls = 'status-yellow';
+                    let badgeTxt = 'EM ABERTO';
+                    if (temFechamento) {
+                      if (c.prevVal === 0 && c.realVal === 0) {
+                        badgeCls = 'status-gray';
+                        badgeTxt = 'SEM CUSTO';
+                      } else if (varVal > 0.009) {
+                        badgeCls = 'status-red';
+                        badgeTxt = 'ESTOURO';
+                      } else if (varVal < -0.009) {
+                        badgeCls = 'status-green';
+                        badgeTxt = 'ECONOMIA';
+                      } else {
+                        badgeCls = 'status-green';
+                        badgeTxt = 'NO ORÇADO';
+                      }
+                    }
+                    const varCls = temFechamento ? (varVal > 0.009 ? 'text-red' : (varVal < -0.009 ? 'text-green' : '')) : '';
+                    return `
+                      <tr>
+                        <td>
+                          <strong>${c.nome}</strong>
+                          ${c.extraHtml}
+                        </td>
+                        <td class="text-mono" style="text-align: right;">${formatarMoeda(c.prevVal)}</td>
+                        <td class="text-mono ${temFechamento && varVal > 0.009 ? 'text-red' : ''}" style="text-align: right; font-weight: 700;">
+                          ${temFechamento ? formatarMoeda(c.realVal) : '<span style="color: #94a3b8; font-weight: 500;">—</span>'}
+                        </td>
+                        <td class="text-mono ${varCls}" style="text-align: right; font-weight: 700;">
+                          ${temFechamento ? formatarVariacaoCustoPrevReal(varVal) : '<span style="color: #94a3b8; font-weight: 500;">—</span>'}
+                        </td>
+                        <td>
+                          <div style="font-size: 11px; font-weight: 700; margin-bottom: 2px;">${temFechamento ? `${execPerc.toFixed(1)}%` : '0.0%'}</div>
+                          <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${Math.min(100, execPerc)}%; background: ${c.cor};"></div></div>
+                        </td>
+                        <td style="text-align: center;">
+                          <span class="status-pill ${badgeCls}" style="font-size: 9.5px;">${badgeTxt}</span>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                  <tr style="background: #f8fafc; font-weight: 800; border-top: 2px solid var(--border-medium);">
+                    <td>TOTAL DOS CUSTOS DO PEDIDO #${p.numero}</td>
+                    <td class="text-mono" style="text-align: right;">${formatarMoeda(prev.total)}</td>
+                    <td class="text-mono ${temFechamento && desvio > 0.009 ? 'text-red' : ''}" style="text-align: right; font-size: 14px;">
+                      ${temFechamento ? formatarMoeda(real.total) : '—'}
+                    </td>
+                    <td class="text-mono ${temFechamento ? (desvio > 0.009 ? 'text-red' : (desvio < -0.009 ? 'text-green' : '')) : ''}" style="text-align: right;">
+                      ${temFechamento ? formatarVariacaoCustoPrevReal(desvio) : '—'}
+                    </td>
+                    <td>
+                      <div style="font-size: 11px; font-weight: 800; margin-bottom: 2px;">${temFechamento ? `${percCustoPed.toFixed(1)}%` : '0.0%'}</div>
+                      <div class="prog-comparativo-bar"><div class="prog-comparativo-fill" style="width: ${temFechamento ? Math.min(100, percCustoPed) : 0}%; background: ${desvio <= 0.009 ? '#059669' : '#dc2626'};"></div></div>
+                    </td>
+                    <td style="text-align: center;">
+                      <span class="status-pill ${!temFechamento ? 'status-yellow' : (desvio > 0.009 ? 'status-red' : 'status-green')}" style="font-size: 9.5px;">
+                        ${!temFechamento ? 'EM ABERTO' : (desvio > 0.009 ? 'ESTOURO' : (desvio < -0.009 ? 'ECONOMIA' : 'NO ORÇADO'))}
+                      </span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
     } else if (subAbaFinanceiro === 'centros_custo') {
       // -------------------------------------------------------------
       // SUB-ABA 3: CENTROS DE CUSTO (CONSOLIDAÇÃO TOTAL: DESPESAS + COMPRAS + CAIXA)
@@ -24738,6 +26441,8 @@
       const [ano, mes] = cur.split('-').map(Number);
       const d = new Date(ano, mes - 2, 1);
       mesFiltroPrevistoRealizado = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      pedidoFiltroPrevistoRealizado = 'geral';
+      buscaPedidoPrevistoRealizado = '';
       renderizarFinanceiro();
     });
 
@@ -24746,19 +26451,108 @@
       const [ano, mes] = cur.split('-').map(Number);
       const d = new Date(ano, mes, 1);
       mesFiltroPrevistoRealizado = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      pedidoFiltroPrevistoRealizado = 'geral';
+      buscaPedidoPrevistoRealizado = '';
       renderizarFinanceiro();
     });
 
     document.getElementById('btnPrevRealMesHoje')?.addEventListener('click', () => {
       mesFiltroPrevistoRealizado = hojeIso.substring(0, 7);
+      pedidoFiltroPrevistoRealizado = 'geral';
+      buscaPedidoPrevistoRealizado = '';
       renderizarFinanceiro();
     });
 
     document.getElementById('inputMesPrevReal')?.addEventListener('change', (e) => {
       if (e.target.value) {
         mesFiltroPrevistoRealizado = e.target.value;
+        pedidoFiltroPrevistoRealizado = 'geral';
+        buscaPedidoPrevistoRealizado = '';
         renderizarFinanceiro();
       }
+    });
+
+    const inpBuscaPrevReal = document.getElementById('inputBuscaPedidoPrevReal');
+    const selEscopoPrevReal = document.getElementById('selectEscopoPrevReal');
+    if (inpBuscaPrevReal && selEscopoPrevReal) {
+      const opcoesCompletasPrevReal = (db.pedidos || [])
+        .filter(p => p && p.status !== 'Cancelado' && p.tipoRegistro !== 'Orcamento')
+        .filter(p => {
+          const dRef = p.dataPrevisaoEntrega || p.dataVencimentoSaldo || p.dataCriacao || p.dataEntrada || p.fechamentoReal?.dataFechamento || '';
+          const s = String(dRef || '').trim();
+          let ym = '';
+          if (/^\d{4}-\d{2}/.test(s)) ym = s.substring(0, 7);
+          else if (/^\d{2}\/\d{2}\/\d{4}/.test(s)) ym = `${s.substring(6, 10)}-${s.substring(3, 5)}`;
+          return ym === (mesFiltroPrevistoRealizado || hojeIso.substring(0, 7));
+        })
+        .sort((a, b) => (Number(a.numero) || 0) - (Number(b.numero) || 0))
+        .map(p => ({
+          id: String(p.id),
+          numero: String(p.numero || ''),
+          cliente: String(p.clienteNome || 'Cliente'),
+          valor: Number(p.valorTotalVenda ?? p.valorTotal) || 0,
+          fechado: Boolean(p.fechamentoReal && p.fechamentoReal.realizado)
+        }));
+
+      inpBuscaPrevReal.addEventListener('input', (e) => {
+        buscaPedidoPrevistoRealizado = e.target.value || '';
+        const termo = buscaPedidoPrevistoRealizado.trim().toLowerCase();
+        const filtrados = termo
+          ? opcoesCompletasPrevReal.filter(op =>
+              op.numero.toLowerCase().includes(termo) ||
+              op.cliente.toLowerCase().includes(termo) ||
+              (pedidoFiltroPrevistoRealizado !== 'geral' && op.id === String(pedidoFiltroPrevistoRealizado))
+            )
+          : opcoesCompletasPrevReal;
+
+        selEscopoPrevReal.innerHTML = `
+          <option value="geral" ${pedidoFiltroPrevistoRealizado === 'geral' ? 'selected' : ''}>
+            ${termo ? `📊 Visão Geral (${filtrados.length} encontrados)` : '📊 Visão Geral (Consolidado)'}
+          </option>
+          ${filtrados.map(op => `
+            <option value="${escaparHtmlCompra(op.id)}" ${String(pedidoFiltroPrevistoRealizado) === op.id ? 'selected' : ''}>
+              #${escaparHtmlCompra(op.numero)} - ${escaparHtmlCompra(op.cliente)} - ${formatarMoeda(op.valor)}${op.fechado ? ' ✓' : ''}
+            </option>
+          `).join('')}
+        `;
+      });
+
+      inpBuscaPrevReal.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const termo = String(inpBuscaPrevReal.value || '').trim().toLowerCase();
+        if (!termo) return;
+        const correspondencias = opcoesCompletasPrevReal.filter(op =>
+          op.numero.toLowerCase().includes(termo) || op.cliente.toLowerCase().includes(termo)
+        );
+        const exatoNum = opcoesCompletasPrevReal.find(op => op.numero.toLowerCase() === termo.replace(/^#/, ''));
+        const escolhido = exatoNum || (correspondencias.length === 1 ? correspondencias[0] : null);
+        if (escolhido) {
+          pedidoFiltroPrevistoRealizado = escolhido.id;
+          renderizarFinanceiro();
+        }
+      });
+    }
+
+    document.getElementById('selectEscopoPrevReal')?.addEventListener('change', (e) => {
+      pedidoFiltroPrevistoRealizado = e.target.value || 'geral';
+      renderizarFinanceiro();
+    });
+
+    document.getElementById('btnVoltarVisaoGeralPrevReal')?.addEventListener('click', () => {
+      pedidoFiltroPrevistoRealizado = 'geral';
+      buscaPedidoPrevistoRealizado = '';
+      renderizarFinanceiro();
+    });
+
+    document.querySelectorAll('.row-pedido-prev-real').forEach(row => {
+      row.addEventListener('click', () => {
+        const pid = row.getAttribute('data-pedido-id');
+        if (pid) {
+          pedidoFiltroPrevistoRealizado = pid;
+          renderizarFinanceiro();
+        }
+      });
     });
 
     // Listeners de Centros de Custo
@@ -25934,18 +27728,63 @@
      MÓDULO 8: COMPRAS & LANÇAMENTOS AVULSOS
      ========================================================================== */
   function renderizarCompras() {
-    if (limparEntradaTeste100kgEstoque(db)) {
-      salvarBancoDados();
-    }
+    let precisaSalvar = false;
+    if (limparEntradaTeste100kgEstoque(db)) precisaSalvar = true;
+    if (normalizarOrdensComprasLegadas()) precisaSalvar = true;
+    if (precisaSalvar) salvarBancoDados();
+
     pageTitleElem.textContent = 'Gestão de Compras & Suprimentos Têxteis';
     pageBreadcrumbElem.textContent = 'SISTEMA > COMPRAS';
 
+    const todasComprasNorm = (db.compras || []).map(c => {
+      const norm = normalizarOrdemCompraExibicao(c);
+      const stLower = String(norm.status || '').trim().toLowerCase();
+      return { c, norm, stLower };
+    });
+
+    const qtdComprasTodos = todasComprasNorm.length;
+    const qtdComprasPendente = todasComprasNorm.filter(x => x.stLower === 'pendente').length;
+    const qtdComprasParcial = todasComprasNorm.filter(x => x.stLower === 'parcial').length;
+    const qtdComprasEntregue = todasComprasNorm.filter(x => x.stLower === 'entregue').length;
+
+    const comprasFiltradas = todasComprasNorm.filter(x => {
+      if (filtroStatusCompras === 'todos') return true;
+      return x.stLower === filtroStatusCompras;
+    });
+    const valorTotalFiltradoCompras = comprasFiltradas.reduce((acc, x) => acc + (Number(x.c.valorTotal) || 0), 0);
+
+    const pillsStatusCompras = [
+      { key: 'todos', label: 'Todos', count: qtdComprasTodos },
+      { key: 'pendente', label: 'Pendente', count: qtdComprasPendente },
+      { key: 'parcial', label: 'Parcial', count: qtdComprasParcial },
+      { key: 'entregue', label: 'Entregue', count: qtdComprasEntregue }
+    ];
+
     contentArea.innerHTML = `
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-        <p style="color: var(--text-gray-500);">Compras sincronizadas com o estoque e lançamentos avulsos de manutenção e consumíveis da fábrica.</p>
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
+        <p style="color: var(--text-gray-500);">Compras sincronizadas com o estoque, ordens geradas pelo MRP e lançamentos avulsos de consumíveis da fábrica.</p>
         <button class="btn btn-primary" id="btnNovaCompraAvulsa">
           + Nova Compra / Lançamento Avulso (ex: Fita Isolante)
         </button>
+      </div>
+
+      <div class="card" style="margin-bottom: 14px; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+          <span style="font-size: 12px; font-weight: 800; color: #334155; margin-right: 4px;">Filtrar por Status:</span>
+          ${pillsStatusCompras.map(p => {
+            const ativo = filtroStatusCompras === p.key;
+            return `
+              <button type="button" class="btn btn-sm btn-filtro-status-compras" data-status="${p.key}" style="font-weight: 700; font-size: 12px; padding: 5px 12px; border-radius: 999px; ${ativo ? 'background: #0f172a; color: #ffffff; border-color: #0f172a;' : 'background: #f8fafc; color: #334155; border: 1px solid #cbd5e1;'}">
+                ${p.label} <span style="opacity: 0.85; font-size: 11px;">(${p.count})</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+        <div style="font-size: 12px; color: #334155; font-weight: 700; display: flex; align-items: center; gap: 10px;">
+          <span>Exibindo <strong>${comprasFiltradas.length}</strong> ${comprasFiltradas.length === 1 ? 'ordem' : 'ordens'}</span>
+          <span style="color: #cbd5e1;">|</span>
+          <span>Valor somado: <strong class="text-mono" style="color: #0f172a;">${formatarMoeda(valorTotalFiltradoCompras)}</strong></span>
+        </div>
       </div>
 
       <div class="table-wrapper">
@@ -25960,34 +27799,64 @@
               <th>Valor Total</th>
               <th>Status</th>
               <th>Centro de Custo</th>
-                <th>Estoque</th>
+              <th>Estoque</th>
+              <th style="text-align: right;">Ações</th>
             </tr>
           </thead>
           <tbody>
-            ${db.compras.length ? db.compras.map(c => `
-              <tr>
-                <td class="text-mono"><strong>${c.id}</strong></td>
-                <td class="text-mono">${c.data}</td>
-                <td><strong>${c.fornecedor}</strong></td>
-                <td>${c.itens}</td>
-                <td>${c.categoria}</td>
-                <td class="text-mono"><strong>${formatarMoeda(c.valorTotal)}</strong></td>
-                <td>
-                  <span class="status-pill ${c.status === 'Entregue' ? 'status-green' : 'status-gray'}">
-                    ${c.status.toUpperCase()}
-                  </span>
-                </td>
-                <td>${obterBadgeCentroCusto(c.centroCusto || inferirCentroCusto(c))}</td>
+            ${comprasFiltradas.length ? comprasFiltradas.map(({ c, norm, stLower }) => {
+              const isEntregue = stLower === 'entregue';
+              const isParcial = stLower === 'parcial';
+              const statusClass = isEntregue ? 'status-green' : (isParcial ? 'status-yellow' : 'status-gray');
+              const estPill = c.lancadoEstoque && isEntregue
+                ? '<span class="status-pill status-green">ESTOQUE OK</span>'
+                : (isParcial
+                  ? '<span class="status-pill status-yellow">PARCIAL</span>'
+                  : (norm.isMrp
+                    ? '<span class="status-pill status-gray">AGUARDANDO</span>'
+                    : '<span class="status-pill status-gray">AVULSO</span>'));
+              const valTot = Number(c.valorTotal) || 0;
+              const valEst = Number(c.valorEstimado) || 0;
+              return `
+                <tr>
+                  <td class="text-mono">
+                    <strong>${escaparHtmlCompra(norm.codigo)}</strong>
+                    ${norm.pedidoNumero ? `<div style="font-size: 10px; color: #1e40af; font-weight: 700;">Pedido #${escaparHtmlCompra(norm.pedidoNumero)}</div>` : ''}
+                  </td>
+                  <td class="text-mono">${escaparHtmlCompra(norm.data || '-')}</td>
                   <td>
-                  <span class="status-pill ${c.lancadoEstoque ? 'status-green' : 'status-gray'}">
-                    ${c.lancadoEstoque ? 'ESTOQUE OK' : 'AVULSO'}
-                  </span>
-                </td>
-              </tr>
-            `).join('') : `
+                    <strong>${escaparHtmlCompra(norm.fornecedor)}</strong>
+                    ${c.nfe && c.nfe !== 'S/N' ? `<div style="font-size: 10px; color: #64748b;">NF: ${escaparHtmlCompra(c.nfe)}</div>` : ''}
+                  </td>
+                  <td style="max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escaparHtmlCompra(norm.itens)}">${escaparHtmlCompra(norm.itens)}</td>
+                  <td>${escaparHtmlCompra(norm.categoria)}</td>
+                  <td class="text-mono">
+                    <strong>${formatarMoeda(valTot)}</strong>
+                    ${valTot === 0 && valEst > 0 ? `<div style="font-size: 10px; color: #64748b;">Est.: ${formatarMoeda(valEst)}</div>` : ''}
+                  </td>
+                  <td>
+                    <span class="status-pill ${statusClass}">
+                      ${escaparHtmlCompra(norm.status.toUpperCase())}
+                    </span>
+                  </td>
+                  <td>${obterBadgeCentroCusto(c.centroCusto || inferirCentroCusto(c))}</td>
+                  <td>${estPill}</td>
+                  <td style="text-align: right; white-space: nowrap;">
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="window.ERP.abrirModalVisualizarOrdemCompra('${escaparHtmlCompra(c.id)}')" style="font-size: 11px; padding: 4px 8px; margin-right: 4px;">
+                      👁️ Ver
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="window.ERP.imprimirOrdemCompraPdf('${escaparHtmlCompra(c.id)}')" style="font-size: 11px; padding: 4px 8px;">
+                      🖨️ PDF
+                    </button>
+                  </td>
+                </tr>
+              `;
+            }).join('') : `
               <tr>
-                <td colspan="8" style="text-align: center; padding: 40px 20px; color: var(--text-gray-500);">
-                  Nenhum pedido de compra registrado. Clique em "+ Nova Compra / Lançamento Avulso" para registrar entradas de materiais ou insumos da fábrica.
+                <td colspan="10" style="text-align: center; padding: 40px 20px; color: var(--text-gray-500);">
+                  ${qtdComprasTodos === 0
+                    ? 'Nenhum pedido de compra registrado. Clique em "+ Nova Compra / Lançamento Avulso" para registrar entradas de materiais ou insumos da fábrica.'
+                    : `Nenhuma ordem de compra encontrada com o status selecionado. <button type="button" class="btn btn-secondary btn-xs" id="btnLimparFiltroComprasVazio" style="margin-left: 8px;">Ver Todos (${qtdComprasTodos})</button>`}
                 </td>
               </tr>
             `}
@@ -25997,6 +27866,321 @@
     `;
 
     document.getElementById('btnNovaCompraAvulsa')?.addEventListener('click', abrirModalNovaCompraAvulsa);
+    document.querySelectorAll('.btn-filtro-status-compras').forEach(btn => {
+      btn.addEventListener('click', () => {
+        filtroStatusCompras = btn.getAttribute('data-status') || 'todos';
+        renderizarCompras();
+      });
+    });
+    document.getElementById('btnLimparFiltroComprasVazio')?.addEventListener('click', () => {
+      filtroStatusCompras = 'todos';
+      renderizarCompras();
+    });
+  }
+
+  function gerarHtmlImpressaoOrdemCompra(c) {
+    const norm = normalizarOrdemCompraExibicao(c);
+    const emp = db?.empresa || {};
+    const empNome = emp.nomeFantasia || emp.razaoSocial || 'Texfy ERP Têxtil';
+    const empRazao = emp.razaoSocial && emp.razaoSocial !== empNome ? emp.razaoSocial : '';
+    const pedRef = norm.pedidoNumero
+      ? (db?.pedidos || []).find(p => String(p.numero) === String(norm.pedidoNumero) || (norm.pedidoId && p.id === norm.pedidoId))
+      : null;
+
+    const itensLista = (Array.isArray(c.itensFaltantes) && c.itensFaltantes.length > 0)
+      ? c.itensFaltantes.map((f, idx) => ({
+          idx: idx + 1,
+          nome: f.nome || 'Insumo',
+          tipo: f.tipo || norm.categoria,
+          qtd: Number(f.falta) || 0,
+          un: String(f.un || 'UN').toUpperCase(),
+          precoUnit: Number(f.precoUnitarioPago || 0)
+        }))
+      : [{
+          idx: 1,
+          nome: norm.itens,
+          tipo: norm.categoria,
+          qtd: 1,
+          un: 'UN',
+          precoUnit: Number(c.valorTotal) || 0
+        }];
+
+    const temFornecedorDefinido = norm.fornecedor && norm.fornecedor !== 'Reposição Automática MRP';
+    const valTotal = Number(c.valorTotal) || 0;
+
+    return `
+      <div style="border: 1.5px solid #0f172a; border-radius: 6px; padding: 14px 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 12px;">
+          <div style="display: flex; gap: 12px; align-items: center;">
+            ${emp.logoUrl ? `<img src="${escaparHtmlCompra(emp.logoUrl)}" alt="Logo" style="max-height: 46px; max-width: 110px; object-fit: contain;">` : ''}
+            <div>
+              <div style="font-size: 16px; font-weight: 800; color: #0f172a;">${escaparHtmlCompra(empNome)}</div>
+              ${empRazao ? `<div style="font-size: 10.5px; color: #475569;">${escaparHtmlCompra(empRazao)}</div>` : ''}
+              <div style="font-size: 10px; color: #475569; margin-top: 2px;">
+                ${emp.cnpj ? `CNPJ: ${escaparHtmlCompra(emp.cnpj)}` : ''}
+                ${emp.telefone ? ` • Tel: ${escaparHtmlCompra(emp.telefone)}` : ''}
+                ${emp.cidade ? ` • ${escaparHtmlCompra(emp.cidade)}${emp.uf ? '/' + escaparHtmlCompra(emp.uf) : ''}` : ''}
+              </div>
+            </div>
+          </div>
+          <div style="text-align: right;">
+            <div style="font-size: 14px; font-weight: 900; color: #1e3a8a; letter-spacing: 0.4px;">ORDEM DE COMPRA</div>
+            <div class="text-mono" style="font-size: 13px; font-weight: 800; color: #0f172a;">#${escaparHtmlCompra(norm.codigo)}</div>
+            <div style="font-size: 10.5px; color: #475569; margin-top: 2px;">Emissão: ${escaparHtmlCompra(norm.data || new Date().toISOString().slice(0, 10))}</div>
+            <div style="font-size: 10px; font-weight: 800; margin-top: 2px; color: #0f172a;">Status: ${escaparHtmlCompra(norm.status.toUpperCase())}</div>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 10px; margin-bottom: 12px;">
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 10px;">
+            <div style="font-size: 9.5px; font-weight: 800; text-transform: uppercase; color: #475569; margin-bottom: 4px;">Dados do Fornecedor</div>
+            <div style="font-size: 11.5px; font-weight: 700; color: #0f172a;">
+              ${temFornecedorDefinido ? escaparHtmlCompra(norm.fornecedor) : '____________________________________________________ (A definir)'}
+            </div>
+            <div style="font-size: 10.5px; color: #475569; margin-top: 4px;">
+              NF-e / Documento: ${c.nfe && c.nfe !== 'S/N' ? escaparHtmlCompra(c.nfe) : '____________________'}
+              ${c.previsaoChegada ? ` • Previsão Entrega: ${escaparHtmlCompra(c.previsaoChegada)}` : ''}
+            </div>
+          </div>
+
+          <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 10px;">
+            <div style="font-size: 9.5px; font-weight: 800; text-transform: uppercase; color: #475569; margin-bottom: 4px;">Referência Interna</div>
+            <div style="font-size: 11.5px; font-weight: 700; color: #0f172a;">
+              ${norm.pedidoNumero ? `Pedido Vinculado: #${escaparHtmlCompra(norm.pedidoNumero)}` : 'Reposição / Compra de Suprimentos'}
+            </div>
+            <div style="font-size: 10.5px; color: #475569; margin-top: 4px;">
+              Categoria: ${escaparHtmlCompra(norm.categoria)}
+              ${pedRef?.clienteNome ? ` • Cliente: ${escaparHtmlCompra(pedRef.clienteNome)}` : ''}
+            </div>
+          </div>
+        </div>
+
+        <table style="margin-bottom: 12px;">
+          <thead>
+            <tr>
+              <th style="width: 34px; text-align: center;">#</th>
+              <th style="text-align: left;">Insumo / Matéria-Prima Solicitada</th>
+              <th style="width: 110px; text-align: left;">Tipo / Categoria</th>
+              <th style="width: 85px; text-align: right;">Quantidade</th>
+              <th style="width: 55px; text-align: center;">Unid.</th>
+              <th style="width: 95px; text-align: right;">Valor Unit. (R$)</th>
+              <th style="width: 95px; text-align: right;">Subtotal (R$)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${itensLista.map(item => {
+              const sub = item.precoUnit > 0 ? item.qtd * item.precoUnit : 0;
+              return `
+                <tr>
+                  <td class="text-mono" style="text-align: center;">${item.idx}</td>
+                  <td><strong>${escaparHtmlCompra(item.nome)}</strong></td>
+                  <td>${escaparHtmlCompra(item.tipo)}</td>
+                  <td class="text-mono" style="text-align: right; font-weight: 800;">${item.qtd}</td>
+                  <td class="text-mono" style="text-align: center;">${escaparHtmlCompra(item.un)}</td>
+                  <td class="text-mono" style="text-align: right;">${item.precoUnit > 0 ? formatarMoeda(item.precoUnit) : '________'}</td>
+                  <td class="text-mono" style="text-align: right;">${sub > 0 ? formatarMoeda(sub) : '________'}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+
+        <div style="display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 18px;">
+          <div style="flex: 1; font-size: 10.5px; color: #475569; border: 1px dashed #cbd5e1; border-radius: 4px; padding: 8px 10px; min-height: 44px;">
+            <strong style="color: #0f172a;">Observações:</strong>
+            ${c.descricao ? escaparHtmlCompra(c.descricao) : 'Confirmar prazo de entrega, metragem/peso líquido por rolo ou grade e condições de faturamento antes do despacho.'}
+          </div>
+          <div style="min-width: 210px; border: 1.5px solid #0f172a; border-radius: 4px; padding: 8px 12px; text-align: right; background: #f8fafc;">
+            <div style="font-size: 9.5px; text-transform: uppercase; font-weight: 800; color: #475569;">Valor Total da Ordem</div>
+            <div class="text-mono" style="font-size: 15px; font-weight: 900; color: #0f172a; margin-top: 2px;">
+              ${valTotal > 0 ? formatarMoeda(valTotal) : 'A confirmar c/ fornecedor'}
+            </div>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 26px; font-size: 10.5px; text-align: center; color: #475569;">
+          <div>
+            <div style="border-top: 1px solid #475569; padding-top: 4px;">Responsável / Compras (${escaparHtmlCompra(empNome)})</div>
+          </div>
+          <div>
+            <div style="border-top: 1px solid #475569; padding-top: 4px;">Aceite / Confirmação do Fornecedor</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function imprimirOrdemCompraPdf(compraId) {
+    const c = (db?.compras || []).find(x => x.id === compraId || x.codigo === compraId);
+    if (!c) {
+      mostrarToast('Ordem de compra não encontrada.', 'red');
+      return;
+    }
+    const norm = normalizarOrdemCompraExibicao(c);
+    const html = gerarHtmlImpressaoOrdemCompra(c);
+    imprimirDocumentoIsolado(html, `Ordem_de_Compra_${norm.codigo}`);
+  }
+
+  function abrirModalVisualizarOrdemCompra(compraId) {
+    if (!modalContainer) return;
+    const c = (db?.compras || []).find(x => x.id === compraId || x.codigo === compraId);
+    if (!c) {
+      mostrarToast('Ordem de compra não encontrada.', 'red');
+      return;
+    }
+
+    const norm = normalizarOrdemCompraExibicao(c);
+    const stLower = norm.status.toLowerCase();
+    const isEntregue = stLower === 'entregue';
+    const isParcial = stLower === 'parcial';
+    const podeDarEntrada = !isEntregue && stLower !== 'cancelado' && stLower !== 'cancelada';
+    const pedVinculado = norm.pedidoNumero
+      ? (db?.pedidos || []).find(p => String(p.numero) === String(norm.pedidoNumero) || (norm.pedidoId && p.id === norm.pedidoId))
+      : null;
+
+    const itensDetalhados = (Array.isArray(c.itensFaltantes) && c.itensFaltantes.length > 0)
+      ? c.itensFaltantes
+      : [{
+          nome: norm.itens,
+          tipo: norm.categoria,
+          falta: 1,
+          qtdRecebida: isEntregue ? 1 : 0,
+          un: 'UN',
+          statusItem: norm.status
+        }];
+
+    const recebimentos = Array.isArray(c.recebimentos) ? c.recebimentos : [];
+    const pillClass = isEntregue ? 'status-green' : (isParcial ? 'status-yellow' : 'status-gray');
+
+    const modalEl = criarModalCamada(`
+      <div class="modal-overlay active">
+        <div class="modal-box" style="max-width: 760px; width: 95vw; border-radius: 14px; overflow: hidden;">
+          <div class="modal-header">
+            <div>
+              <div class="modal-title" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <span>🧾 Ordem de Compra #${escaparHtmlCompra(norm.codigo)}</span>
+                <span class="status-pill ${pillClass}">${escaparHtmlCompra(norm.status.toUpperCase())}</span>
+              </div>
+              <span style="font-size: 11px; color: var(--text-gray-500);">
+                Emitida em ${escaparHtmlCompra(norm.data || '-')}
+                ${norm.pedidoNumero ? ` • Pedido vinculado: <strong>#${escaparHtmlCompra(norm.pedidoNumero)}</strong>${pedVinculado?.clienteNome ? ` (${escaparHtmlCompra(pedVinculado.clienteNome)})` : ''}` : ''}
+              </span>
+            </div>
+            <button class="modal-close" onclick="window.ERP.fecharModal()">&times;</button>
+          </div>
+
+          <div class="modal-body" style="padding: 20px; max-height: 75vh; overflow-y: auto;">
+            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 16px;">
+              <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px;">
+                <div style="font-size: 10px; font-weight: 800; text-transform: uppercase; color: #64748b;">Fornecedor</div>
+                <div style="font-size: 12.5px; font-weight: 700; color: #0f172a; margin-top: 2px;">${escaparHtmlCompra(norm.fornecedor)}</div>
+                ${c.nfe && c.nfe !== 'S/N' ? `<div style="font-size: 10.5px; color: #475569;">NF-e: ${escaparHtmlCompra(c.nfe)}</div>` : ''}
+              </div>
+              <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px;">
+                <div style="font-size: 10px; font-weight: 800; text-transform: uppercase; color: #64748b;">Categoria / Origem</div>
+                <div style="font-size: 12.5px; font-weight: 700; color: #0f172a; margin-top: 2px;">${escaparHtmlCompra(norm.categoria)}</div>
+                <div style="font-size: 10.5px; color: #475569;">${escaparHtmlCompra(c.origem || 'Manual')}</div>
+              </div>
+              <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px;">
+                <div style="font-size: 10px; font-weight: 800; text-transform: uppercase; color: #64748b;">Valor Total Pago</div>
+                <div class="text-mono" style="font-size: 13.5px; font-weight: 800; color: #0f172a; margin-top: 2px;">
+                  ${(Number(c.valorTotal) || 0) > 0 ? formatarMoeda(c.valorTotal) : 'A definir na entrada'}
+                </div>
+                ${(Number(c.valorTotal) || 0) === 0 && (Number(c.valorEstimado) || 0) > 0 ? `<div style="font-size: 10.5px; color: #64748b;">Estimado: ${formatarMoeda(c.valorEstimado)}</div>` : ''}
+              </div>
+            </div>
+
+            <div style="font-size: 12px; font-weight: 800; color: #0f172a; margin-bottom: 8px;">Insumos / Quantidades Faltantes da Ordem</div>
+            <div class="table-wrapper" style="margin-bottom: 16px;">
+              <table class="erp-table">
+                <thead>
+                  <tr>
+                    <th>Insumo / Matéria-Prima</th>
+                    <th>Tipo</th>
+                    <th style="text-align: right;">Qtd. Solicitada</th>
+                    <th style="text-align: right;">Qtd. Recebida</th>
+                    <th>Situação</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${itensDetalhados.map(it => {
+                    const qtdSol = Number(it.falta) || 0;
+                    const qtdRec = Number(it.qtdRecebida) || 0;
+                    const un = String(it.un || 'un').toUpperCase();
+                    const stItem = it.statusItem || (qtdRec + 0.001 >= qtdSol && qtdRec > 0 ? 'Entregue' : (qtdRec > 0 ? 'Parcial' : 'Pendente'));
+                    const clsItem = stItem === 'Entregue' ? 'status-green' : (stItem === 'Parcial' ? 'status-yellow' : 'status-gray');
+                    return `
+                      <tr>
+                        <td><strong>${escaparHtmlCompra(it.nome)}</strong></td>
+                        <td>${escaparHtmlCompra(it.tipo || norm.categoria)}</td>
+                        <td class="text-mono" style="text-align: right;"><strong>${qtdSol} ${escaparHtmlCompra(un)}</strong></td>
+                        <td class="text-mono" style="text-align: right;">${qtdRec} ${escaparHtmlCompra(un)}</td>
+                        <td><span class="status-pill ${clsItem}">${escaparHtmlCompra(stItem.toUpperCase())}</span></td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+
+            ${recebimentos.length > 0 ? `
+              <div style="font-size: 12px; font-weight: 800; color: #0f172a; margin-bottom: 8px;">Entradas Registradas no Estoque</div>
+              <div class="table-wrapper" style="margin-bottom: 8px;">
+                <table class="erp-table">
+                  <thead>
+                    <tr>
+                      <th>Data</th>
+                      <th>Fornecedor / NF</th>
+                      <th style="text-align: right;">Qtd. Entrada</th>
+                      <th style="text-align: right;">Abatido Falta / Sobra</th>
+                      <th style="text-align: right;">Preço Unit.</th>
+                      <th style="text-align: right;">Total Pago</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${recebimentos.map(r => `
+                      <tr>
+                        <td class="text-mono">${escaparHtmlCompra(r.data || '-')}</td>
+                        <td><strong>${escaparHtmlCompra(r.fornecedor || '-')}</strong><div style="font-size: 10px; color: #64748b;">NF: ${escaparHtmlCompra(r.nfe || 'S/N')}</div></td>
+                        <td class="text-mono" style="text-align: right;"><strong>${Number(r.quantidadeComprada) || 0} ${escaparHtmlCompra(r.unidade || '')}</strong></td>
+                        <td class="text-mono" style="text-align: right; font-size: 11px;">
+                          Falta: ${Number(r.quantidadeDestinadaFaltaPedido) || 0}<br>
+                          Sobra: ${Number(r.quantidadeSobraEstoque) || 0}
+                        </td>
+                        <td class="text-mono" style="text-align: right;">${formatarMoeda(r.precoUnitarioPago || 0)}</td>
+                        <td class="text-mono" style="text-align: right;"><strong>${formatarMoeda(r.valorTotalPago || 0)}</strong></td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="modal-footer" style="padding: 14px 20px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <button type="button" class="btn btn-secondary" onclick="window.ERP.fecharModal()">Fechar</button>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              ${podeDarEntrada ? `
+                <button type="button" class="btn btn-green" id="btnDarEntradaViaOrdemCompra" style="font-weight: 800;">
+                  📦 Dar Entrada no Estoque
+                </button>
+              ` : ''}
+              <button type="button" class="btn btn-primary" id="btnImprimirOrdemCompraModal" style="font-weight: 800;">
+                🖨️ Imprimir / Salvar PDF
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `);
+
+    document.getElementById('btnImprimirOrdemCompraModal')?.addEventListener('click', () => {
+      imprimirOrdemCompraPdf(c.id);
+    });
+    document.getElementById('btnDarEntradaViaOrdemCompra')?.addEventListener('click', () => {
+      fecharModal(modalEl);
+      abrirModalEntradaEstoque(null, c.id);
+    });
   }
 
   function abrirModalNovaCompraAvulsa() {
@@ -32791,11 +34975,9 @@
         p.status = 'Em Producao';
         p.etapaProducao = 'Expedicao';
       }
-    } else if (novoStatus === 'Entregue') {
-      p.status = 'Finalizado';
-      p.etapaProducao = 'Entregue ao Cliente';
-      p.dataConclusaoMs = Date.now();
-      p.dataConclusao = hojeIso;
+    } else if (['Entregue', 'Finalizado', 'Concluído', 'Concluido'].includes(novoStatus)) {
+      abrirModalFechamentoPrevistoRealizadoPedido(p);
+      return;
     } else {
       if (p.status === 'Finalizado' || p.etapaProducao === 'Entregue ao Cliente' || p.etapaProducao === 'Entregue') {
         p.status = 'Em Producao';
@@ -38122,6 +40304,8 @@
     abrirModalInspecaoQuarentena,
     abrirModalReceberPagamento,
     abrirModalEntradaEstoque,
+    abrirModalVisualizarOrdemCompra,
+    imprimirOrdemCompraPdf,
     abrirModalEntradaVestuarioPronto,
     abrirModalCadastrarNovoInsumoCatalogo,
     abrirModalBaixaEstoque,
