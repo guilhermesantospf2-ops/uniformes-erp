@@ -2178,31 +2178,50 @@ button.status-pill:hover {
 @media print {
   @page {
     size: A4 portrait;
-    margin: 8mm 10mm;
+    margin: 10mm;
   }
 
-  body {
+  html,
+  body,
+  html.modal-aberto,
+  body.modal-aberto,
+  html:has(.modal-overlay.active),
+  body:has(.modal-overlay.active) {
+    zoom: 1 !important;
     background-color: #ffffff !important;
     color: #000000 !important;
-    font-size: 11.5px !important;
-    line-height: 1.35 !important;
+    font-size: 11px !important;
+    line-height: 1.32 !important;
     margin: 0 !important;
     padding: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
   }
 
   /* OCULTA TOTALMENTE A ESTRUTURA DO SISTEMA E TODAS AS TELAS DE FUNDO (TABELAS, BARRAS, CABEÇALHOS) */
+  body > *:not(#modalContainer):not(#areaImpressao),
   .erp-container,
   .erp-sidebar,
+  .sidebar-overlay,
+  #sidebarOverlay,
   .top-navbar,
   .app-header,
   .erp-main,
   .content-area,
   #contentArea,
+  #erpBarraHorizontalFixaPedidos,
+  #erpBarraHorizontalFixaOS,
+  #erpBarraHorizontalFixaEstoque,
+  #toastContainer,
   .table-wrapper,
   .erp-table,
   .kanban-board,
   .view-switch-group,
   .toast-msg,
+  .no-print,
   .modal-close,
   .modal-footer,
   .btn,
@@ -2214,20 +2233,25 @@ button.status-pill:hover {
     visibility: hidden !important;
     height: 0 !important;
     width: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
     overflow: hidden !important;
   }
 
   /* EXIBE EXCLUSIVAMENTE O MODAL ATIVO (FICHA TÉCNICA OU PROPOSTA COMERCIAL) */
   #modalContainer,
+  #areaImpressao,
   .modal-layer,
   .modal-overlay {
     display: block !important;
     position: static !important;
     background: transparent !important;
+    backdrop-filter: none !important;
     padding: 0 !important;
     margin: 0 !important;
     width: 100% !important;
     height: auto !important;
+    min-height: 0 !important;
     overflow: visible !important;
   }
 
@@ -2238,14 +2262,18 @@ button.status-pill:hover {
     border: none !important;
     width: 100% !important;
     max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
     padding: 0 !important;
     margin: 0 !important;
   }
 
   .modal-header {
+    position: static !important;
     border-bottom: 2px solid #0f172a !important;
-    padding-bottom: 8px !important;
-    margin-bottom: 12px !important;
+    padding: 0 0 8px 0 !important;
+    margin-bottom: 10px !important;
   }
 
   .modal-header .modal-title {
@@ -2258,13 +2286,29 @@ button.status-pill:hover {
     padding: 0 !important;
     margin: 0 !important;
     overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
   }
 
   .a4-print-sheet {
     page-break-after: avoid !important;
-    padding: 2mm !important;
+    padding: 0 !important;
+    margin: 0 !important;
     width: 100% !important;
     max-width: 100% !important;
+  }
+
+  .os-print-block {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .os-page-break {
+    break-before: page !important;
+    page-break-before: always !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: 0 !important;
   }
 
   img.mockup-thumb-3x4 {
@@ -3066,17 +3110,6 @@ button.status-pill:hover {
 }
 
 @media print {
-  @page {
-    size: A4 portrait;
-    margin: 4mm 5mm;
-  }
-
-  body {
-    margin: 0 !important;
-    padding: 0 !important;
-    background: #ffffff !important;
-  }
-
   .danfe-sheet {
     border: 1.5px solid #000000 !important;
     max-width: 100% !important;

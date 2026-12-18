@@ -6205,7 +6205,8 @@
         const id = btn.getAttribute('data-id');
         const p = (db.pedidos || []).find(x => x.id === id);
         if (p) {
-          const os = (db.ordensServico || []).find(o => (o.pedidoNumero != null && p.numero != null && o.pedidoNumero.toString() === p.numero.toString()) || o.pedidoId === p.id);
+          const os = (db.ordensServico || []).find(o => !o.subOs && ((o.pedidoNumero != null && p.numero != null && String(o.pedidoNumero) === String(p.numero)) || o.pedidoId === p.id))
+            || (db.ordensServico || []).find(o => (o.pedidoNumero != null && p.numero != null && String(o.pedidoNumero) === String(p.numero)) || o.pedidoId === p.id);
           if (os) {
             abrirFichaTecnica(os.id);
           } else {
@@ -16470,12 +16471,14 @@
     const iframe = document.createElement('iframe');
     iframe.id = idIframe;
     iframe.style.position = 'fixed';
-    iframe.style.top = '-9999px';
-    iframe.style.left = '-9999px';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
+    iframe.style.top = '0';
+    iframe.style.left = '0';
+    iframe.style.width = '210mm';
+    iframe.style.height = '297mm';
     iframe.style.border = 'none';
-    iframe.style.opacity = '0';
+    iframe.style.visibility = 'hidden';
+    iframe.style.pointerEvents = 'none';
+    iframe.style.zIndex = '-1';
     document.body.appendChild(iframe);
 
     const doc = iframe.contentWindow.document;
@@ -16489,20 +16492,24 @@
         <style>
           @page {
             size: A4 portrait;
-            margin: 8mm 10mm;
+            margin: 10mm;
           }
           * {
             box-sizing: border-box;
             margin: 0;
             padding: 0;
           }
-          body {
+          html, body {
+            width: 100%;
+            height: auto;
+            margin: 0 !important;
+            padding: 0 !important;
+            zoom: 1 !important;
             font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
             color: #0f172a;
             background: #ffffff;
-            font-size: 11.5px;
-            line-height: 1.35;
-            padding: 2mm 4mm;
+            font-size: 11px;
+            line-height: 1.32;
             -webkit-print-color-adjust: exact;
             print-color-adjust: exact;
           }
@@ -16560,10 +16567,28 @@
             width: 100%;
             max-width: 100%;
           }
+          .os-print-block {
+            break-inside: avoid;
+            page-break-inside: avoid;
+          }
+          .os-page-break {
+            break-before: page;
+            page-break-before: always;
+            margin: 0 !important;
+            padding: 0 !important;
+            height: 0 !important;
+          }
           .no-print, button, .btn {
             display: none !important;
           }
           @media print {
+            html, body {
+              margin: 0 !important;
+              padding: 0 !important;
+              height: auto !important;
+              overflow: visible !important;
+              zoom: 1 !important;
+            }
             .no-print, button, .btn {
               display: none !important;
             }
@@ -16579,17 +16604,31 @@
     `);
     doc.close();
 
-    setTimeout(() => {
-      try {
-        iframe.contentWindow.focus();
-        iframe.contentWindow.print();
-      } catch (err) {
-        console.error('Erro na impressão isolada:', err);
-      }
+    const imgs = Array.from(doc.images || []);
+    const esperarImagens = Promise.all(
+      imgs.map(img => img.complete
+        ? Promise.resolve()
+        : new Promise(res => {
+            img.addEventListener('load', res, { once: true });
+            img.addEventListener('error', res, { once: true });
+          })
+      )
+    );
+    const timeoutSeguranca = new Promise(res => setTimeout(res, 750));
+
+    Promise.race([esperarImagens, timeoutSeguranca]).then(() => {
       setTimeout(() => {
-        try { iframe.remove(); } catch (e) { }
-      }, 2500);
-    }, 350);
+        try {
+          iframe.contentWindow.focus();
+          iframe.contentWindow.print();
+        } catch (err) {
+          console.error('Erro na impressão isolada:', err);
+        }
+        setTimeout(() => {
+          try { iframe.remove(); } catch (e) { }
+        }, 2500);
+      }, 150);
+    });
   }
 
   /* ==========================================================================
@@ -17656,7 +17695,7 @@
       ` : ''}
 
       <!-- Cabeçalho da Ordem de Produção -->
-      <div style="border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
+      <div class="os-print-block" style="border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;">
         <div style="display: flex; align-items: center; gap: 14px;">
           ${(emp.logoUrl || 'assets/texfy-logo.png') ? `<img src="${emp.logoUrl || 'assets/texfy-logo.png'}" style="max-height: 60px; max-width: 150px; object-fit: contain;" alt="Logo Texfy">` : ''}
           <div>
@@ -17684,7 +17723,7 @@
       </div>
 
       <!-- Prazos do Pedido: Prometido ao Cliente vs Meta do Chão de Fábrica -->
-      <div style="background: #f0f9ff; border: 1.5px solid #bae6fd; border-radius: 4px; padding: 8px 12px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
+      <div class="os-print-block" style="background: #f0f9ff; border: 1.5px solid #bae6fd; border-radius: 4px; padding: 7px 10px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;">
         <div>
           <span style="font-size: 10px; text-transform: uppercase; font-weight: 800; color: #0369a1; display: block;">Prazo Prometido ao Cliente:</span>
           <strong style="font-size: 13px; color: #1e40af;">📅 ${dataEntrega} (${prazoCli} dias úteis)</strong>
@@ -17699,7 +17738,7 @@
       </div>
 
       <!-- Detalhamento Têxtil & Mockup 3x4 -->
-      <div style="display: flex; gap: 14px; margin-bottom: 12px; align-items: flex-start;">
+      <div class="os-print-block" style="display: flex; gap: 12px; margin-bottom: 10px; align-items: flex-start;">
         ${itAtivo ? `
           <!-- Mockup ÚNICO e Exclusivo do Modelo Selecionado -->
           <div style="text-align: center; border: 2.5px solid #0284c7; border-radius: 6px; padding: 6px; background: #ffffff; box-shadow: 0 4px 10px rgba(2, 132, 199, 0.15); flex-shrink: 0;">
@@ -17855,7 +17894,7 @@
         if (!subOrdens.length) return '';
         return `
           <!-- PAINEL DUPLO DAS SUB-OSS REPARTIDAS (DIVISAO VISUAL CLARA DE PRODUCAO) -->
-          <div style="background: #f0f9ff; border: 2px solid #0284c7; border-radius: 6px; padding: 12px 14px; margin-bottom: 14px;">
+          <div class="os-print-block" style="background: #f0f9ff; border: 2px solid #0284c7; border-radius: 6px; padding: 10px 12px; margin-bottom: 10px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 6px;">
               <strong style="color: #0369a1; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.5px; display: flex; align-items: center; gap: 6px;">
                 <span>✂️</span> OS REPARTIDA EM ${subOrdens.length} SUB-ORDENS DE PRODUÇÃO ATIVAS:
@@ -17902,7 +17941,7 @@
 
       <!-- Grade Oficial de Corte -->
       ${itAtivo ? `
-        <div style="background: #f8fafc; border: 2px solid #0284c7; border-radius: 6px; padding: 12px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+        <div class="os-print-block" style="background: #f8fafc; border: 2px solid #0284c7; border-radius: 6px; padding: 10px; margin-bottom: 10px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
             <strong style="color: #0369a1; font-size: 12px; text-transform: uppercase;">
               ✂️ GRADE DE CORTE DO MODELO ${modeloIdx + 1}: ${modNome}
@@ -17927,7 +17966,7 @@
               mockupUrl: os.mockupUrl || (pedido && pedido.mockupUrl) || ''
             }];
         return `
-        <div style="background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 4px; padding: 10px; margin-bottom: 12px;">
+        <div class="os-print-block" style="background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 4px; padding: 8px 10px; margin-bottom: 10px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
             <div style="display: flex; align-items: center; gap: 8px;">
               <strong style="color: #0f172a; font-size: 11.5px;">GRADE OFICIAL DE CORTE POR MODELO (${itensTabelaOs.length} ${itensTabelaOs.length === 1 ? 'MODELO' : 'MODELOS'}):</strong>
@@ -18046,7 +18085,7 @@
         const textoObsFinal = obsPedido || obsPorModelo;
         if (!textoObsFinal) return '';
         return `
-          <div style="background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 4px; padding: 10px 12px; margin-bottom: 12px;">
+          <div class="os-print-block" style="background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 4px; padding: 8px 10px; margin-bottom: 10px;">
             <strong style="color: #0f172a; font-size: 11.5px; text-transform: uppercase; display: block; margin-bottom: 4px;">
               Observações do Pedido
             </strong>
@@ -18055,13 +18094,14 @@
         `;
       })()}
 
-      <!-- Assinatura do Chão de Fábrica -->
-      <div style="display: flex; justify-content: center; margin-top: 24px; padding-top: 10px; border-top: 1px dashed #cbd5e1; font-size: 10px;">
+      <!-- Assinatura do Chão de Fábrica + Canhoto -->
+      <div class="os-print-block">
+      <div style="display: flex; justify-content: center; margin-top: 14px; padding-top: 8px; border-top: 1px dashed #cbd5e1; font-size: 10px;">
         <div style="text-align: center; width: 220px; border-top: 1px solid #000; padding-top: 3px;">
           Responsável
         </div>
       </div>
-      <div style="font-size: 9.5px; color: #64748b; margin-top: 10px; text-align: center;">
+      <div style="font-size: 9.5px; color: #64748b; margin-top: 6px; text-align: center;">
         ${emp.rodapeFicha || 'Ordem de Produção Oficial. Tolerância industrial de 2mm.'}
       </div>
 
@@ -18070,14 +18110,14 @@
         const setorLower = (os.setorDestino || os.etapaAtual || "").toLowerCase();
         const isCostura = setorLower.includes("costura") || (!os.setorDestino && !os.subOs);
         return `
-          <div style="margin-top: 16px; border-top: 2px dashed #94a3b8; padding-top: 10px; font-size: 10.5px; color: #334155;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+          <div style="margin-top: 10px; border-top: 2px dashed #94a3b8; padding-top: 8px; font-size: 10.5px; color: #334155;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
               <strong style="font-size: 11px; color: #0f172a; text-transform: uppercase;">
                 ✂️ CANHOTO DE ACERTO & CONTROLE DO SETOR (${os.setorDestino || "OFICINA"}) — FÁBRICA
               </strong>
               <span class="text-mono" style="font-weight: 700; font-size: 11px;">OS #${os.id} • PEDIDO #${os.pedidoNumero}</span>
             </div>
-            <div style="display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 4px; padding: 8px 12px; font-size: 11px; flex-wrap: wrap; gap: 8px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 4px; padding: 6px 10px; font-size: 11px; flex-wrap: wrap; gap: 6px;">
               <div><strong>Setor:</strong> <span style="color: #1e3a8a; font-weight: 700;">${os.setorDestino || "Fábrica"}</span> &bull; <strong>Resp:</strong> <span style="font-weight: 700; color: #047857;">${os.responsavelSetor || os.costureiraDesignada || "Fábrica"}</span></div>
               <div><strong>Qtd Peças:</strong> ${qtdTotal} un ${itAtivo ? `(Mod ${modeloIdx + 1})` : ""}</div>
               ${valorCosturaUnitario > 0 ? `
@@ -18086,38 +18126,47 @@
               ` : `
                 <div style="color: #64748b; font-style: italic; font-weight: 600;">Setor Interno &bull; Controle de Fluxo</div>
               `}
-              <div style="border-bottom: 1px solid #475569; width: 160px; text-align: center; font-size: 9px; color: #64748b; margin-top: 6px;">
+              <div style="border-bottom: 1px solid #475569; width: 160px; text-align: center; font-size: 9px; color: #64748b; margin-top: 4px;">
                 Assinatura / Visto de Entrega
               </div>
             </div>
           </div>
         `;
       })()}
+      </div>
     `;
+  }
+
+  function localizarOSPorIdentificador(osId) {
+    const idStr = String(osId ?? '').trim();
+    if (!idStr) return { os: null, idStr: '', numLimpo: '' };
+    const numLimpo = idStr.replace(/\D/g, '');
+
+    // 1. Prioridade Máxima: correspondência exata do ID (essencial para Sub-OSs como OS-8401-A e OS-8401-B)
+    let os = (db.ordensServico || []).find(o => o && o.id === idStr);
+    // 2. Se não encontrou por ID exato, busca por pedidoNumero exato (apenas OS original)
+    if (!os) {
+      os = (db.ordensServico || []).find(o => o && !o.subOs && o.pedidoNumero != null && String(o.pedidoNumero) === idStr);
+    }
+    // 3. Fallback apenas se não for sub-OS com letra
+    if (!os && !idStr.includes('-A') && !idStr.includes('-B') && !idStr.includes('-C') && !idStr.includes('-D')) {
+      os = (db.ordensServico || []).find(o =>
+        o && (
+          (!o.subOs && numLimpo && o.pedidoNumero != null && String(o.pedidoNumero) === numLimpo) ||
+          (!o.subOs && o.pedidoId && (o.pedidoId === idStr || (numLimpo && o.pedidoId === `PED-${numLimpo}`)))
+        )
+      );
+    }
+    return { os, idStr, numLimpo };
   }
 
   function abrirFichaTecnica(osId, modeloFiltroInicial = null) {
     if (!modalContainer) return;
 
-    const idStr = String(osId || '').trim();
-    const numLimpo = idStr.replace(/\D/g, '');
+    const { os: osEncontrada, idStr, numLimpo } = localizarOSPorIdentificador(osId);
+    let os = osEncontrada;
 
-    // 1. Prioridade Máxima: correspondência exata do ID (essencial para Sub-OSs como OS-8401-A e OS-8401-B)
-    let os = (db.ordensServico || []).find(o => o.id === idStr);
-    // 2. Se não encontrou por ID exato, busca por pedidoNumero exato (apenas OS original)
-    if (!os) {
-      os = (db.ordensServico || []).find(o => !o.subOs && o.pedidoNumero != null && String(o.pedidoNumero) === idStr);
-    }
-    // 3. Fallback apenas se não for sub-OS com letra
-    if (!os && !idStr.includes("-A") && !idStr.includes("-B") && !idStr.includes("-C") && !idStr.includes("-D")) {
-      const numLimpo = idStr.replace(/\D/g, "");
-      os = (db.ordensServico || []).find(o =>
-        (!o.subOs && numLimpo && o.pedidoNumero != null && String(o.pedidoNumero) === numLimpo) ||
-        (!o.subOs && o.pedidoId && (o.pedidoId === idStr || o.pedidoId === `PED-${numLimpo}`))
-      );
-    }
-
-    if (!os) {
+    if (!os && idStr) {
       // Se a OS ainda nao existe em db.ordensServico, busca o pedido correspondente e gera a OS automaticamente
       const ped = (db.pedidos || []).find(p =>
         p.id === idStr ||
@@ -18207,10 +18256,10 @@
       </div>
     `);
 
-    // Atualiza os rótulos e destino dos botões de impressão conforme o modelo ativo
+    // Atualiza os rótulos e destino dos botões de impressão conforme o modelo ativo (escopado neste modal)
     function atualizarBotoesImpressaoFicha() {
-      const btnImp = document.getElementById('btnImprimirFichaDoc');
-      const btnMock = document.getElementById('btnImprimirSomenteMockup');
+      const btnImp = modalEl.querySelector('#btnImprimirFichaDoc');
+      const btnMock = modalEl.querySelector('#btnImprimirSomenteMockup');
       if (modeloFichaAtivo !== null && itensLista[modeloFichaAtivo]) {
         if (btnImp) {
           btnImp.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg> Imprimir OS - Mod ${modeloFichaAtivo + 1} (A4)`;
@@ -18238,7 +18287,7 @@
         b.addEventListener('click', () => {
           const raw = b.getAttribute('data-mod-idx');
           modeloFichaAtivo = raw === 'all' ? null : parseInt(raw, 10);
-          const corpo = document.getElementById('corpoModalFichaDoc');
+          const corpo = modalEl.querySelector('#corpoModalFichaDoc');
           if (corpo) corpo.innerHTML = gerarHtmlCorpoFichaTecnica(os, modeloFichaAtivo);
           atualizarBotoesImpressaoFicha();
           vincularEventosInternosFicha();
@@ -18251,7 +18300,7 @@
           const idx = parseInt(card.getAttribute('data-mod-idx'), 10);
           if (!isNaN(idx)) {
             modeloFichaAtivo = idx;
-            const corpo = document.getElementById('corpoModalFichaDoc');
+            const corpo = modalEl.querySelector('#corpoModalFichaDoc');
             if (corpo) corpo.innerHTML = gerarHtmlCorpoFichaTecnica(os, modeloFichaAtivo);
             atualizarBotoesImpressaoFicha();
             vincularEventosInternosFicha();
@@ -18296,7 +18345,7 @@
                 if (p) p.ultimaModificacaoMs = agoraMock;
                 salvarEstado(true);
                 mostrarToast(`✓ Mockup do Modelo #${idx + 1} atualizado em alta definição!`, 'green');
-                const corpo = document.getElementById('corpoModalFichaDoc');
+                const corpo = modalEl.querySelector('#corpoModalFichaDoc');
                 if (corpo) corpo.innerHTML = gerarHtmlCorpoFichaTecnica(os, modeloFichaAtivo);
                 vincularEventosInternosFicha();
               }
@@ -18312,11 +18361,13 @@
     vincularEventosInternosFicha();
     atualizarBotoesImpressaoFicha();
 
-    // Eventos de clique nos botões de impressão
-    document.getElementById('btnImprimirFichaDoc')?.addEventListener('click', () => {
-      imprimirFichaTecnicaIsolada(os.id, modeloFichaAtivo);
+    // Eventos de clique nos botões de impressão (estritamente escopados a este modalEl)
+    modalEl.querySelector('#btnImprimirFichaDoc')?.addEventListener('click', () => {
+      const chkAnexoModal = modalEl.querySelector('#chkImprimirMockupAnexo');
+      const incluirMockup = chkAnexoModal ? !!chkAnexoModal.checked : false;
+      imprimirFichaTecnicaIsolada(os.id, modeloFichaAtivo, incluirMockup);
     });
-    document.getElementById('btnImprimirSomenteMockup')?.addEventListener('click', () => {
+    modalEl.querySelector('#btnImprimirSomenteMockup')?.addEventListener('click', () => {
       imprimirFolhaMockupGrande(os.id, modeloFichaAtivo);
     });
 
@@ -18399,7 +18450,7 @@
         const totalPecasMod = it.grade?.total || 0;
 
         return `
-          <div style="width: 100%; box-sizing: border-box; font-family: 'Plus Jakarta Sans', sans-serif; ${idx > 0 ? 'page-break-before: always; margin-top: 25px;' : ''}">
+          <div class="os-print-block" style="width: 100%; box-sizing: border-box; font-family: 'Plus Jakarta Sans', sans-serif; ${idx > 0 ? 'page-break-before: always; break-before: page;' : ''}">
             <!-- Cabeçalho Industrial da Folha de Mockup -->
             <div style="border-bottom: 2.5px solid #0f172a; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
               <div style="display: flex; align-items: center; gap: 14px;">
@@ -18436,7 +18487,7 @@
             ` : ''}
 
             <!-- CONTAINER DO MOCKUP GIGANTE EM PÁGINA CHEIA (PROPORÇÃO 3:4) -->
-            <div style="width: 100%; height: 740px; border: 2px solid #0f172a; border-radius: 6px; background: #ffffff; display: flex; align-items: center; justify-content: center; padding: 12px; box-sizing: border-box; overflow: hidden; position: relative;">
+            <div style="width: 100%; height: 175mm; max-height: 660px; border: 2px solid #0f172a; border-radius: 6px; background: #ffffff; display: flex; align-items: center; justify-content: center; padding: 10px; box-sizing: border-box; overflow: hidden; position: relative;">
               <span style="position: absolute; top: 8px; left: 10px; background: #0f172a; color: #ffffff; font-size: 9.5px; font-weight: 800; padding: 2px 8px; border-radius: 3px; letter-spacing: 0.5px;">
                 MODELO ${idx + 1}/${itensLista.length} • PROPORÇÃO 3:4
               </span>
@@ -18462,7 +18513,7 @@
     const totalPecas = os.quantidadeTotal || pedido.grade?.total || 0;
 
     return `
-      <div style="width: 100%; box-sizing: border-box; font-family: 'Plus Jakarta Sans', sans-serif;">
+      <div class="os-print-block" style="width: 100%; box-sizing: border-box; font-family: 'Plus Jakarta Sans', sans-serif;">
         <!-- Cabeçalho Industrial da Folha de Mockup -->
         <div style="border-bottom: 2.5px solid #0f172a; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
           <div style="display: flex; align-items: center; gap: 14px;">
@@ -18499,7 +18550,7 @@
         ` : ''}
 
         <!-- CONTAINER DO MOCKUP GIGANTE EM PÁGINA CHEIA (PROPORÇÃO 3:4) -->
-        <div style="width: 100%; height: 740px; border: 2px solid #0f172a; border-radius: 6px; background: #ffffff; display: flex; align-items: center; justify-content: center; padding: 12px; box-sizing: border-box; overflow: hidden; position: relative;">
+        <div style="width: 100%; height: 175mm; max-height: 660px; border: 2px solid #0f172a; border-radius: 6px; background: #ffffff; display: flex; align-items: center; justify-content: center; padding: 10px; box-sizing: border-box; overflow: hidden; position: relative;">
           <span style="position: absolute; top: 8px; left: 10px; background: #0f172a; color: #ffffff; font-size: 9.5px; font-weight: 800; padding: 2px 8px; border-radius: 3px; letter-spacing: 0.5px;">
             ENQUADRAMENTO DE PRODUÇÃO 3:4
           </span>
@@ -18518,23 +18569,29 @@
   }
 
   function imprimirFolhaMockupGrande(osIdOuObjeto, modeloIdx = null) {
-    let os = typeof osIdOuObjeto === 'object' ? osIdOuObjeto : (db.ordensServico || []).find(o => o.id === osIdOuObjeto || (o.pedidoNumero != null && o.pedidoNumero.toString() === osIdOuObjeto.toString()));
-    if (!os && typeof osIdOuObjeto === 'string') {
-      const ped = (db.pedidos || []).find(p => p.id === osIdOuObjeto || (p.numero != null && p.numero.toString() === osIdOuObjeto.toString()));
-      if (ped) {
-        os = {
-          id: `OS-${ped.numero}`,
-          pedidoNumero: ped.numero,
-          cliente: ped.clienteNome,
-          produto: ped.produtoNome,
-          corTecido: ped.corTecido || 'A Definir',
-          observacoesCoresDetalhes: ped.observacoesCoresDetalhes || '',
-          mockupUrl: ped.mockupUrl,
-          itens: Array.isArray(ped.itens) ? JSON.parse(JSON.stringify(ped.itens)) : [],
-          quantidadeTotal: ped.grade?.total || 0,
-          costureiraDesignada: ped.costureiraNome || 'Oficina Interna',
-          tipoPersonalizacao: ped.tipoPersonalizacao || 'Conforme Arte'
-        };
+    let os = null;
+    if (osIdOuObjeto && typeof osIdOuObjeto === 'object') {
+      os = osIdOuObjeto;
+    } else if (osIdOuObjeto != null && String(osIdOuObjeto).trim() !== '') {
+      os = localizarOSPorIdentificador(osIdOuObjeto).os;
+      if (!os) {
+        const idStr = String(osIdOuObjeto).trim();
+        const ped = (db.pedidos || []).find(p => p.id === idStr || (p.numero != null && String(p.numero) === idStr));
+        if (ped) {
+          os = {
+            id: `OS-${ped.numero}`,
+            pedidoNumero: ped.numero,
+            cliente: ped.clienteNome,
+            produto: ped.produtoNome,
+            corTecido: ped.corTecido || 'A Definir',
+            observacoesCoresDetalhes: ped.observacoesCoresDetalhes || '',
+            mockupUrl: ped.mockupUrl,
+            itens: Array.isArray(ped.itens) ? JSON.parse(JSON.stringify(ped.itens)) : [],
+            quantidadeTotal: ped.grade?.total || 0,
+            costureiraDesignada: ped.costureiraNome || 'Oficina Interna',
+            tipoPersonalizacao: ped.tipoPersonalizacao || 'Conforme Arte'
+          };
+        }
       }
     }
     if (!os) {
@@ -18546,44 +18603,39 @@
     imprimirDocumentoIsolado(html, `Guia_Visual_Mockup_${os.pedidoNumero || os.id}${sufixo}`);
   }
 
-  function imprimirFichaTecnicaIsolada(osId, modeloIdx = null) {
-    const idStr = String(osId || '').trim();
-    const numLimpo = idStr.replace(/\D/g, '');
-
-    // 1. Prioridade Máxima: correspondência exata do ID (essencial para Sub-OSs como OS-8401-A e OS-8401-B)
-    let os = (db.ordensServico || []).find(o => o.id === idStr);
-    // 2. Se não encontrou por ID exato, busca por pedidoNumero exato (apenas OS original)
-    if (!os) {
-      os = (db.ordensServico || []).find(o => !o.subOs && o.pedidoNumero != null && String(o.pedidoNumero) === idStr);
-    }
-    // 3. Fallback apenas se não for sub-OS com letra
-    if (!os && !idStr.includes("-A") && !idStr.includes("-B") && !idStr.includes("-C") && !idStr.includes("-D")) {
-      const numLimpo = idStr.replace(/\D/g, "");
-      os = (db.ordensServico || []).find(o =>
-        (!o.subOs && numLimpo && o.pedidoNumero != null && String(o.pedidoNumero) === numLimpo) ||
-        (!o.subOs && o.pedidoId && (o.pedidoId === idStr || o.pedidoId === `PED-${numLimpo}`))
-      );
-    }
+  function imprimirFichaTecnicaIsolada(osId, modeloIdx = null, incluirMockupAnexo = null) {
+    const { os, idStr, numLimpo } = localizarOSPorIdentificador(osId);
 
     if (!os) {
-      const ped = (db.pedidos || []).find(p =>
-        p.id === idStr ||
-        (p.numero != null && String(p.numero) === idStr) ||
-        (numLimpo && p.numero != null && String(p.numero) === numLimpo)
-      );
-      if (ped) {
-        return abrirFichaTecnicaPorPedido(ped, modeloIdx);
+      if (idStr) {
+        const ped = (db.pedidos || []).find(p =>
+          p.id === idStr ||
+          (p.numero != null && String(p.numero) === idStr) ||
+          (numLimpo && p.numero != null && String(p.numero) === numLimpo)
+        );
+        if (ped) {
+          return abrirFichaTecnicaPorPedido(ped, modeloIdx);
+        }
       }
       mostrarToast('Ordem de Serviço não localizada.', 'red');
       return;
     }
     let html = gerarHtmlCorpoFichaTecnica(os, modeloIdx);
 
-    const chkAnexo = document.getElementById('chkImprimirMockupAnexo');
-    if (chkAnexo && chkAnexo.checked) {
+    let deveIncluirMockup = false;
+    if (typeof incluirMockupAnexo === 'boolean') {
+      deveIncluirMockup = incluirMockupAnexo;
+    } else {
+      const modais = document.querySelectorAll('#modalContainer .modal-overlay');
+      const modalTopo = modais.length > 0 ? modais[modais.length - 1] : null;
+      const chkAnexo = modalTopo ? modalTopo.querySelector('#chkImprimirMockupAnexo') : null;
+      deveIncluirMockup = !!(chkAnexo && chkAnexo.checked);
+    }
+
+    if (deveIncluirMockup) {
       const htmlMockup = gerarHtmlFolhaMockupGrande(os, modeloIdx);
       html += `
-        <div style="page-break-before: always; margin-top: 20px;"></div>
+        <div class="os-page-break" style="page-break-before: always; break-before: page; margin: 0; padding: 0; height: 0;"></div>
         ${htmlMockup}
       `;
     }
@@ -18601,10 +18653,11 @@
     const obsCores = p.observacoesCoresDetalhes || '';
     const numPed = p.numero || (p.id ? String(p.id).replace(/\D/g, '') : '') || Math.floor(100 + Math.random() * 900);
 
-    // Evita duplicar se ja existir
+    // Evita duplicar se ja existir (priorizando a OS principal)
     let osExistente = (db.ordensServico || []).find(o =>
-      (o.pedidoNumero != null && String(o.pedidoNumero) === String(numPed)) ||
-      (p.id && o.pedidoId === p.id)
+      !o.subOs && ((o.pedidoNumero != null && String(o.pedidoNumero) === String(numPed)) || (p.id && o.pedidoId === p.id))
+    ) || (db.ordensServico || []).find(o =>
+      (o.pedidoNumero != null && String(o.pedidoNumero) === String(numPed)) || (p.id && o.pedidoId === p.id)
     );
     if (osExistente) {
       return abrirFichaTecnica(osExistente.id, modeloFiltroInicial);
@@ -36355,9 +36408,10 @@
       }
     }
 
-    // Vinculação bidirecional de Pedido e OS para garantir integridade dos itens
+    // Vinculação bidirecional de Pedido e OS para garantir integridade dos itens (priorizando OS principal)
     if (pedido && !os) {
-      os = (db.ordensServico || []).find(o => (o.pedidoNumero != null && pedido.numero != null && o.pedidoNumero.toString() === pedido.numero.toString()) || o.pedidoId === pedido.id);
+      os = (db.ordensServico || []).find(o => !o.subOs && ((o.pedidoNumero != null && pedido.numero != null && String(o.pedidoNumero) === String(pedido.numero)) || o.pedidoId === pedido.id))
+        || (db.ordensServico || []).find(o => (o.pedidoNumero != null && pedido.numero != null && String(o.pedidoNumero) === String(pedido.numero)) || o.pedidoId === pedido.id);
     }
     if (os && !pedido && os.pedidoNumero) {
       pedido = (db.pedidos || []).find(p => (p.numero != null && p.numero.toString() === os.pedidoNumero.toString()) || p.id === os.pedidoNumero);
@@ -36759,16 +36813,16 @@
       });
     });
 
-    document.getElementById('btnImprimirMockupA4Modal')?.addEventListener('click', () => {
-      imprimirFolhaMockupGrande(numeroPedido || (os ? os.id : null), activeModelIndex);
+    modalEl.querySelector('#btnImprimirMockupA4Modal')?.addEventListener('click', () => {
+      imprimirFolhaMockupGrande(os ? os.id : (pedido ? pedido.id : numeroPedido), activeModelIndex);
     });
 
-    document.getElementById('btnImprimirOSDesteModeloModal')?.addEventListener('click', () => {
+    modalEl.querySelector('#btnImprimirOSDesteModeloModal')?.addEventListener('click', () => {
       const osIdent = (os ? os.id : (pedido ? pedido.numero : numeroPedido));
-      imprimirFichaTecnicaIsolada(osIdent, activeModelIndex);
+      imprimirFichaTecnicaIsolada(osIdent, activeModelIndex, false);
     });
 
-    document.getElementById('btnCopiarMockup')?.addEventListener('click', () => {
+    modalEl.querySelector('#btnCopiarMockup')?.addEventListener('click', () => {
       navigator.clipboard?.writeText(mockupSrc).then(() => {
         mostrarToast('Código vetorial do mockup copiado com sucesso!', 'green');
       }).catch(() => {
@@ -36777,16 +36831,17 @@
     });
 
     if (pedido) {
-      document.getElementById('btnModalMockupCancelar')?.addEventListener('click', () => {
+      modalEl.querySelector('#btnModalMockupCancelar')?.addEventListener('click', () => {
         abrirModalCancelarPedido(pedido.id);
       });
-      document.getElementById('btnModalMockupWpp')?.addEventListener('click', () => {
+      modalEl.querySelector('#btnModalMockupWpp')?.addEventListener('click', () => {
         abrirModalWhatsApp(pedido.id);
       });
-      document.getElementById('btnModalMockupFicha')?.addEventListener('click', () => {
-        const os = db.ordensServico.find(o => o.pedidoNumero === pedido.numero);
-        if (os) {
-          abrirFichaTecnica(os.id);
+      modalEl.querySelector('#btnModalMockupFicha')?.addEventListener('click', () => {
+        const osAlvo = (db.ordensServico || []).find(o => !o.subOs && ((o.pedidoNumero != null && pedido.numero != null && String(o.pedidoNumero) === String(pedido.numero)) || o.pedidoId === pedido.id))
+          || (db.ordensServico || []).find(o => (o.pedidoNumero != null && pedido.numero != null && String(o.pedidoNumero) === String(pedido.numero)) || o.pedidoId === pedido.id);
+        if (osAlvo) {
+          abrirFichaTecnica(osAlvo.id);
         } else {
           abrirFichaTecnicaPorPedido(pedido);
         }
