@@ -729,6 +729,88 @@
     }
   }
 
+  // Compactação automática de emergência quando o JSON do banco se aproxima do limite da nuvem (4,5 MB)
+  async function compactarEmergenciaPayloadNuvem(bancoAlvo) {
+    const alvo = bancoAlvo || db;
+    if (!alvo || typeof alvo !== 'object') return alvo;
+    const isImgPesada = (v, minLen) => typeof v === 'string' && v.startsWith('data:image/') && !v.startsWith('data:image/svg') && v.length > minLen;
+    const statusConcluido = (p) => (
+      p.status === 'Finalizado' || p.status === 'Entregue' || p.status === 'Concluido' ||
+      p.status === 'Concluído' || p.status === 'Cancelado' ||
+      p.etapaProducao === 'Entregue' || p.etapaProducao === 'Entregue ao Cliente'
+    );
+
+    // Passo 1: Compacta mockups de pedidos já finalizados/entregues/cancelados para miniatura leve (~15 KB)
+    if (Array.isArray(alvo.pedidos)) {
+      for (const p of alvo.pedidos) {
+        if (!p) continue;
+        if (Array.isArray(p.artesAnexadas)) {
+          p.artesAnexadas.forEach(a => {
+            if (a) { delete a.arquivoDataUrl; delete a.arquivoDataUrlOriginal; }
+          });
+        }
+        if (statusConcluido(p)) {
+          if (isImgPesada(p.mockupUrl, 18000)) {
+            p.mockupUrl = await reduzirDataUrlParaMiniatura(p.mockupUrl, 300, 400, 0.62);
+            p.mockupMiniaturaCompactada = true;
+          }
+          if (Array.isArray(p.itens)) {
+            for (const it of p.itens) {
+              if (it && isImgPesada(it.mockupUrl, 18000)) {
+                it.mockupUrl = await reduzirDataUrlParaMiniatura(it.mockupUrl, 300, 400, 0.62);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Passo 2: Se ainda estiver acima de 3,8 MB, otimiza mockups > 55 KB para resolução A4 enxuta (720x960 WebP 0.68)
+    let compactado = compactarBancoParaStorage(alvo);
+    if (JSON.stringify(compactado).length > 3800000 && Array.isArray(alvo.pedidos)) {
+      for (const p of alvo.pedidos) {
+        if (!p) continue;
+        if (isImgPesada(p.mockupUrl, 55000)) {
+          p.mockupUrl = await reduzirDataUrlParaMiniatura(p.mockupUrl, 720, 960, 0.68);
+        }
+        if (Array.isArray(p.itens)) {
+          for (const it of p.itens) {
+            if (it && isImgPesada(it.mockupUrl, 55000)) {
+              it.mockupUrl = await reduzirDataUrlParaMiniatura(it.mockupUrl, 720, 960, 0.68);
+            }
+          }
+        }
+      }
+      if (Array.isArray(alvo.ordensServico)) {
+        for (const os of alvo.ordensServico) {
+          if (!os) continue;
+          if (isImgPesada(os.mockupUrl, 55000)) {
+            os.mockupUrl = await reduzirDataUrlParaMiniatura(os.mockupUrl, 720, 960, 0.68);
+          }
+          if (Array.isArray(os.itens)) {
+            for (const it of os.itens) {
+              if (it && isImgPesada(it.mockupUrl, 55000)) {
+                it.mockupUrl = await reduzirDataUrlParaMiniatura(it.mockupUrl, 720, 960, 0.68);
+              }
+            }
+          }
+        }
+      }
+      compactado = compactarBancoParaStorage(alvo);
+    }
+
+    // Atualiza também o banco em memória e localStorage para não repetir o estouro nos próximos comandos
+    if (bancoAlvo && bancoAlvo !== db && typeof db === 'object') {
+      compactarBancoParaStorage(db);
+    }
+    try {
+      const chave = obterChaveStorageTenant();
+      if (chave) localStorage.setItem(chave, JSON.stringify(compactado));
+    } catch (e) { }
+    return compactado;
+  }
+  window.ERP_COMPACTAR_NUVEM = compactarEmergenciaPayloadNuvem;
+
   db = descompactarBancoEmMemoria(db);
 
   function registrarExclusaoDb(...ids) {
@@ -11770,7 +11852,7 @@
     document.getElementById('inputUploadMockupOrc')?.addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (file && itensOrcamento[itemAtivoIndex]) {
-        const base64Otimizado = await comprimirImagemDataUrl(file, 1200, 1600, 0.82);
+        const base64Otimizado = await comprimirImagemDataUrl(file, 900, 1200, 0.72);
         if (base64Otimizado) {
           itensOrcamento[itemAtivoIndex].mockupUrl = base64Otimizado;
           itensOrcamento[itemAtivoIndex].mockupUploadPersonalizado = true;
@@ -15570,7 +15652,7 @@
         const idx = parseInt(e.target.getAttribute('data-item-idx'), 10);
         if (!file || isNaN(idx) || !dadosBase.itens || !dadosBase.itens[idx]) return;
         try {
-          const base64 = await comprimirImagemDataUrl(file, 1200, 1600, 0.82);
+          const base64 = await comprimirImagemDataUrl(file, 900, 1200, 0.72);
           if (base64) {
             dadosBase.itens[idx].mockupUrl = base64;
             dadosBase.itens[idx].mockupUploadPersonalizado = true;
@@ -15600,7 +15682,7 @@
       const file = e.target.files && e.target.files[0];
       if (!file) return;
       try {
-        const base64Otimizado = await comprimirImagemDataUrl(file, 1200, 1600, 0.82);
+        const base64Otimizado = await comprimirImagemDataUrl(file, 900, 1200, 0.72);
         if (base64Otimizado) {
           mockupDataUrl = base64Otimizado;
           dadosBase.mockupUrl = base64Otimizado;
@@ -18315,7 +18397,7 @@
           const idx = parseInt(e.target.getAttribute('data-item-idx'), 10);
           if (!file || isNaN(idx)) return;
           try {
-            const b64 = await comprimirImagemDataUrl(file, 1200, 1600, 0.82);
+            const b64 = await comprimirImagemDataUrl(file, 900, 1200, 0.72);
             if (b64) {
               const p = (db.pedidos || []).find(x => (x.numero != null && os.pedidoNumero != null && x.numero.toString() === os.pedidoNumero.toString()) || x.id === os.pedidoId);
               if (!os.itens || !Array.isArray(os.itens) || os.itens.length === 0) {
@@ -18378,7 +18460,7 @@
         const idx = parseInt(e.target.getAttribute('data-item-idx'), 10);
         if (!file || isNaN(idx)) return;
         try {
-          const b64 = await comprimirImagemDataUrl(file, 1200, 1600, 0.82);
+          const b64 = await comprimirImagemDataUrl(file, 900, 1200, 0.72);
           if (b64) {
             const p = (db.pedidos || []).find(x => (x.numero != null && os.pedidoNumero != null && x.numero.toString() === os.pedidoNumero.toString()) || x.id === os.pedidoId);
             if (!os.itens || !Array.isArray(os.itens) || os.itens.length === 0) {
@@ -18430,7 +18512,9 @@
       ? os.itens
       : (pedido.itens && Array.isArray(pedido.itens) && pedido.itens.length > 0 ? pedido.itens : []);
 
-    if (modeloIdx !== null && !isNaN(modeloIdx) && itensLista[modeloIdx]) {
+    const totalOriginalModelos = itensLista.length;
+    const isFiltradoUnico = (modeloIdx !== null && !isNaN(modeloIdx) && itensLista[modeloIdx]);
+    if (isFiltradoUnico) {
       itensLista = [itensLista[modeloIdx]];
     }
 
@@ -18438,68 +18522,70 @@
     const obsCoresPadrao = os.observacoesCoresDetalhes || pedido.observacoesCoresDetalhes || '';
     const tecnicaPadrao = os.tipoPersonalizacao || pedido.tipoPersonalizacao || 'Estampa Industrial';
 
-    if (itensLista.length > 1) {
+    if (itensLista.length >= 1) {
       return itensLista.map((it, idx) => {
-        const modNome = it.produtoNome || `Modelo ${idx + 1}`;
+        const numModeloExib = isFiltradoUnico ? (parseInt(modeloIdx, 10) + 1) : (idx + 1);
+        const totalModelosExib = isFiltradoUnico ? totalOriginalModelos : itensLista.length;
+        const modNome = it.produtoNome || os.produto || `Modelo ${numModeloExib}`;
         const mockSrc = it.mockupUrl || os.mockupUrl || (window.ERP_MOCKUPS ? window.ERP_MOCKUPS.gerarMockupSvg(modNome, '#1e3a8a', '#ffffff', (os.cliente || 'TEXFY').substring(0, 6)) : '');
         const corTecido = it.corPrincipal || it.corTecido || corTecidoPadrao;
         const obsCores = it.observacoesCoresDetalhes || obsCoresPadrao;
         const tecnica = (it.aplicacoes && it.aplicacoes.length > 0)
           ? it.aplicacoes.map(a => `${a.local} (${a.tecnica})`).join(', ')
           : tecnicaPadrao;
-        const totalPecasMod = it.grade?.total || 0;
+        const totalPecasMod = it.grade?.total || os.quantidadeTotal || 0;
 
         return `
           <div class="os-print-block" style="width: 100%; box-sizing: border-box; font-family: 'Plus Jakarta Sans', sans-serif; ${idx > 0 ? 'page-break-before: always; break-before: page;' : ''}">
             <!-- Cabeçalho Industrial da Folha de Mockup -->
-            <div style="border-bottom: 2.5px solid #0f172a; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
-              <div style="display: flex; align-items: center; gap: 14px;">
-                <img src="${emp.logoUrl || 'assets/texfy-logo.png'}" style="max-height: 48px; max-width: 130px; object-fit: contain;">
+            <div style="border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;">
+              <div style="display: flex; align-items: center; gap: 12px;">
+                <img src="${emp.logoUrl || 'assets/texfy-logo.png'}" style="max-height: 44px; max-width: 120px; object-fit: contain;">
                 <div>
-                  <h2 style="font-size: 16px; font-weight: 800; color: #0f172a; margin: 0; text-transform: uppercase;">
-                    GUIA VISUAL DE CHÃO DE FÁBRICA • MODELO ${idx + 1} DE ${itensLista.length}
+                  <h2 style="font-size: 15px; font-weight: 800; color: #0f172a; margin: 0; text-transform: uppercase;">
+                    GUIA VISUAL DE CHÃO DE FÁBRICA • ${totalModelosExib > 1 ? `MODELO ${numModeloExib} DE ${totalModelosExib}` : 'MOCKUP OFICIAL'}
                   </h2>
-                  <span style="font-size: 12px; font-family: monospace; color: #475569;">
+                  <span style="font-size: 11.5px; font-family: monospace; color: #475569;">
                     PEDIDO: <strong>#${os.pedidoNumero || '---'}</strong> • ORDEM: <strong>${os.id}</strong> • CLIENTE: <strong>${os.cliente}</strong>
                   </span>
                 </div>
               </div>
               <div style="text-align: right;">
-                <div style="font-size: 14px; font-weight: 800; color: #0f172a;">${modNome}</div>
-                <span style="display: inline-block; background: #dcfce7; color: #166534; padding: 2px 8px; border-radius: 4px; font-weight: 800; font-size: 12px;">
-                  ${totalPecasMod} PEÇAS (TOTAL OS: ${os.quantidadeTotal} PEÇAS)
+                <div style="font-size: 13.5px; font-weight: 800; color: #0f172a;">${modNome}</div>
+                <span style="display: inline-block; background: #dcfce7; color: #166534; padding: 2px 8px; border-radius: 4px; font-weight: 800; font-size: 11.5px;">
+                  ${totalPecasMod} PEÇAS${totalModelosExib > 1 ? ` (TOTAL OS: ${os.quantidadeTotal} PEÇAS)` : ''}
                 </span>
               </div>
             </div>
 
             <!-- Barra de Especificações Rápidas -->
-            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px 12px; margin-bottom: 10px; font-size: 11px;">
-              <div><span style="color: #64748b; font-size: 9.5px; display: block;">COR DO MODELO:</span><strong style="color: #1e40af;">${corTecido}</strong></div>
-              <div><span style="color: #64748b; font-size: 9.5px; display: block;">TÉCNICA DE APLICAÇÃO:</span><strong>${tecnica}</strong></div>
-              <div><span style="color: #64748b; font-size: 9.5px; display: block;">COSTUREIRA / OFICINA:</span><strong style="color: #047857;">${os.costureiraDesignada}</strong></div>
-              <div><span style="color: #64748b; font-size: 9.5px; display: block;">DATA DE ENTRADA:</span><strong>${os.dataEntradaCorte || new Date().toLocaleDateString('pt-BR')}</strong></div>
+            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 6px 10px; margin-bottom: 8px; font-size: 10.5px;">
+              <div><span style="color: #64748b; font-size: 9px; display: block;">COR DO MODELO:</span><strong style="color: #1e40af;">${corTecido}</strong></div>
+              <div><span style="color: #64748b; font-size: 9px; display: block;">TÉCNICA DE APLICAÇÃO:</span><strong>${tecnica}</strong></div>
+              <div><span style="color: #64748b; font-size: 9px; display: block;">COSTUREIRA / OFICINA:</span><strong style="color: #047857;">${os.costureiraDesignada}</strong></div>
+              <div><span style="color: #64748b; font-size: 9px; display: block;">DATA DE ENTRADA:</span><strong>${os.dataEntradaCorte || new Date().toLocaleDateString('pt-BR')}</strong></div>
             </div>
 
             ${obsCores ? `
-              <div style="background: #fffbeb; border: 1.5px solid #fde68a; border-radius: 4px; padding: 6px 10px; font-size: 11px; color: #92400e; margin-bottom: 10px; line-height: 1.35;">
+              <div style="background: #fffbeb; border: 1.5px solid #fde68a; border-radius: 4px; padding: 5px 8px; font-size: 10.5px; color: #92400e; margin-bottom: 8px; line-height: 1.3;">
                 ⚠️ <strong>ATENÇÃO DA BANCADA:</strong> ${obsCores}
               </div>
             ` : ''}
 
-            <!-- CONTAINER DO MOCKUP GIGANTE EM PÁGINA CHEIA (PROPORÇÃO 3:4) -->
-            <div style="width: 100%; height: 175mm; max-height: 660px; border: 2px solid #0f172a; border-radius: 6px; background: #ffffff; display: flex; align-items: center; justify-content: center; padding: 10px; box-sizing: border-box; overflow: hidden; position: relative;">
-              <span style="position: absolute; top: 8px; left: 10px; background: #0f172a; color: #ffffff; font-size: 9.5px; font-weight: 800; padding: 2px 8px; border-radius: 3px; letter-spacing: 0.5px;">
-                MODELO ${idx + 1}/${itensLista.length} • PROPORÇÃO 3:4
+            <!-- CONTAINER DO MOCKUP GIGANTE EM PÁGINA CHEIA (PROPORÇÃO 3:4 - CABE EM 1 FOLHA A4) -->
+            <div style="width: 100%; height: 152mm; max-height: 570px; border: 2px solid #0f172a; border-radius: 6px; background: #ffffff; display: flex; align-items: center; justify-content: center; padding: 8px; box-sizing: border-box; overflow: hidden; position: relative;">
+              <span style="position: absolute; top: 8px; left: 10px; background: #0f172a; color: #ffffff; font-size: 9px; font-weight: 800; padding: 2px 8px; border-radius: 3px; letter-spacing: 0.5px;">
+                ${totalModelosExib > 1 ? `MODELO ${numModeloExib}/${totalModelosExib} • ` : ''}PROPORÇÃO 3:4
               </span>
               <img src="${mockSrc}" style="max-width: 100%; max-height: 100%; object-fit: contain;" alt="Mockup Oficial ${modNome}">
             </div>
 
             <!-- Rodapé de Alerta de Chão de Fábrica -->
-            <div style="margin-top: 10px; border-top: 1.5px solid #cbd5e1; padding-top: 6px; display: flex; justify-content: space-between; align-items: center; font-size: 10px; color: #64748b;">
+            <div style="margin-top: 8px; border-top: 1.5px solid #cbd5e1; padding-top: 5px; display: flex; justify-content: space-between; align-items: center; font-size: 9.5px; color: #64748b;">
               <span style="font-weight: 800; color: #dc2626;">
-                🚨 CONFERÊNCIA OBRIGATÓRIA: BANCADA DEVE CONFERIR CORTE E APLICAÇÃO ESPECÍFICA DO MODELO ${idx + 1}
+                🚨 CONFERÊNCIA OBRIGATÓRIA: BANCADA DEVE CONFERIR CORTE E APLICAÇÃO${totalModelosExib > 1 ? ` DO MODELO ${numModeloExib}` : ''}
               </span>
-              <span>Texfy ERP Têxtil • Documento de Produção • Guia ${idx + 1} de ${itensLista.length}</span>
+              <span>Texfy ERP Têxtil • Documento de Produção${totalModelosExib > 1 ? ` • Guia ${numModeloExib} de ${totalModelosExib}` : ''}</span>
             </div>
           </div>
         `;
@@ -18549,8 +18635,8 @@
           </div>
         ` : ''}
 
-        <!-- CONTAINER DO MOCKUP GIGANTE EM PÁGINA CHEIA (PROPORÇÃO 3:4) -->
-        <div style="width: 100%; height: 175mm; max-height: 660px; border: 2px solid #0f172a; border-radius: 6px; background: #ffffff; display: flex; align-items: center; justify-content: center; padding: 10px; box-sizing: border-box; overflow: hidden; position: relative;">
+        <!-- CONTAINER DO MOCKUP GIGANTE EM PÁGINA CHEIA (PROPORÇÃO 3:4 - CABE EM 1 FOLHA A4) -->
+        <div style="width: 100%; height: 152mm; max-height: 570px; border: 2px solid #0f172a; border-radius: 6px; background: #ffffff; display: flex; align-items: center; justify-content: center; padding: 8px; box-sizing: border-box; overflow: hidden; position: relative;">
           <span style="position: absolute; top: 8px; left: 10px; background: #0f172a; color: #ffffff; font-size: 9.5px; font-weight: 800; padding: 2px 8px; border-radius: 3px; letter-spacing: 0.5px;">
             ENQUADRAMENTO DE PRODUÇÃO 3:4
           </span>
@@ -20296,7 +20382,7 @@
         if (!file || !art) return;
 
         try {
-          const dataUrl = await comprimirImagemDataUrl(file, 2000, 2000, 0.95);
+          const dataUrl = await comprimirImagemDataUrl(file, 1400, 1400, 0.82);
           if (!dataUrl) return;
           art.imagemDataUrl = dataUrl;
           art.imagemOriginal = dataUrl;
@@ -20847,7 +20933,7 @@
         descInp.value = file.name.replace(/\.[^/.]+$/, "");
       }
 
-      dataUrlOriginal = await comprimirImagemDataUrl(file, 2000, 2000, 0.95);
+      dataUrlOriginal = await comprimirImagemDataUrl(file, 1400, 1400, 0.82);
       dataUrlAtual = dataUrlOriginal;
       fundoJaRemovido = false;
 
@@ -36841,9 +36927,9 @@
         const osAlvo = (db.ordensServico || []).find(o => !o.subOs && ((o.pedidoNumero != null && pedido.numero != null && String(o.pedidoNumero) === String(pedido.numero)) || o.pedidoId === pedido.id))
           || (db.ordensServico || []).find(o => (o.pedidoNumero != null && pedido.numero != null && String(o.pedidoNumero) === String(pedido.numero)) || o.pedidoId === pedido.id);
         if (osAlvo) {
-          abrirFichaTecnica(osAlvo.id);
+          abrirFichaTecnica(osAlvo.id, itensLista.length > 1 ? activeModelIndex : null);
         } else {
-          abrirFichaTecnicaPorPedido(pedido);
+          abrirFichaTecnicaPorPedido(pedido, itensLista.length > 1 ? activeModelIndex : null);
         }
       });
     }
@@ -40047,7 +40133,7 @@
           const lIdx = parseInt(e.target.getAttribute('data-lote'), 10);
           if (file && lotesTrabalho[lIdx]) {
             try {
-              const b64 = await comprimirImagemDataUrl(file, 1200, 1600, 0.82);
+              const b64 = await comprimirImagemDataUrl(file, 900, 1200, 0.72);
               if (b64) {
                 lotesTrabalho[lIdx].mockupUrl = b64;
                 const img = document.getElementById(`imgMockupRepartir_${lIdx}`);

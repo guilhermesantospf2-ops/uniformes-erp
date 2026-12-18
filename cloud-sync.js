@@ -2042,14 +2042,35 @@ create policy "Acesso seguro atalhos confeccao"
       return { sucesso: false, status: 401, erro: 'Sessão não autenticada.' };
     }
 
-    const bodyStr = JSON.stringify({
+    let bodyStr = JSON.stringify({
       action: 'sync_tenant',
       sessionToken,
       empresa: obterEmpresaConfig(),
       db: dbAtual
     });
-    const payloadBytes = calcularTamanhoBytesUtf8(bodyStr);
-    const payloadMb = (payloadBytes / 1048576).toFixed(2);
+    let payloadBytes = calcularTamanhoBytesUtf8(bodyStr);
+    let payloadMb = (payloadBytes / 1048576).toFixed(2);
+
+    if (payloadBytes > LIMITE_PAYLOAD_VERCEL_BYTES && typeof window.ERP_COMPACTAR_NUVEM === 'function') {
+      try {
+        console.warn(`[SYNC] Payload de ${payloadMb} MB acima do limite; executando compactação automática...`);
+        const dbOtimizado = await window.ERP_COMPACTAR_NUVEM(dbAtual);
+        if (dbOtimizado && typeof dbOtimizado === 'object') {
+          dbAtual = dbOtimizado;
+          bodyStr = JSON.stringify({
+            action: 'sync_tenant',
+            sessionToken,
+            empresa: obterEmpresaConfig(),
+            db: dbAtual
+          });
+          payloadBytes = calcularTamanhoBytesUtf8(bodyStr);
+          payloadMb = (payloadBytes / 1048576).toFixed(2);
+          console.log(`[SYNC] Payload otimizado para ${payloadMb} MB.`);
+        }
+      } catch (eComp) {
+        console.warn('[SYNC] Falha na compactação automática:', eComp);
+      }
+    }
 
     if (payloadBytes > ALERTA_PAYLOAD_BYTES) {
       console.warn(`[SYNC] Atenção: payload pesado (${payloadMb} MB).`);
